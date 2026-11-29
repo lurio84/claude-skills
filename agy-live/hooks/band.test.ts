@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { candidateOf, chooseBandRun, footerOk } from './register'
+import { batchTags, candidateOf, chooseBandRun, footerOk } from './register'
 
 const run = (tag: string | null, start: number, running = true) => ({ tag, start, running })
 
@@ -63,4 +63,12 @@ test('a SUCCESS footer is OK regardless of git changed', async () => {
   expect(footerOk('----- SUCCESS | git changed False')).toBe(true)
   expect(footerOk('----- FAILED | git changed False')).toBe(false)
   expect(footerOk('')).toBe(false)
+})
+
+test('delegate_batch: tags come from runs[] in order, as a list or a JSON string; junk entries are skipped', async () => {
+  expect(batchTags([{ tag: 'a', prompt: 'x' }, { tag: 'b' }])).toEqual(['a', 'b'])
+  expect(batchTags('[{"tag":"a"},{"tag":"b"}]')).toEqual(['a', 'b'])
+  expect(batchTags([{ prompt: 'no tag' }, null, { tag: '' }, { tag: 'c' }])).toEqual(['c'])
+  expect(batchTags(undefined)).toEqual([])
+  expect(batchTags('not json')).toEqual([])
 })

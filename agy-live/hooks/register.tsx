@@ -311,6 +311,15 @@ function isDelegar(cmd: unknown): boolean {
   return typeof cmd === 'string' && (cmd.includes('agy_run.py') || cmd.includes('cierre-delegar.ps1'))
 }
 
+// The tags of an mcp__agy__delegate_batch call: `runs` is a list of { tag, ... } (a JSON string tolerated too).
+export function batchTags(runs: unknown): string[] {
+  let list = runs
+  if (typeof list === 'string') { try { list = JSON.parse(list) } catch { return [] } }
+  if (!Array.isArray(list)) return []
+  return list.map(r => (r && typeof r === 'object' ? (r as { tag?: unknown }).tag : undefined))
+    .filter((t): t is string => typeof t === 'string' && t !== '')
+}
+
 export function tagOf(cmd: unknown): string | null {
   if (typeof cmd !== 'string') return null
   if (cmd.includes('agy_run.py')) return /\s--tag(?:\s+|=)["']?([\w.-]+)/i.exec(cmd)?.[1] ?? null
@@ -532,8 +541,16 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Bash' }, ($, e, next) => onDelegar($, e, next))
 
   // No { tool } matcher: with one, the hook never fired for this MCP tool (live check 2026-11-25), so match by name here.
-  on('tool.call', ($, e, next) => {
+  on('tool.call', async ($, e, next) => {
     const call = e as { tool?: unknown; tag?: unknown }
+    if (call.tool === 'mcp__agy__delegate_batch') {
+      // Several tagged runs at once (since 2026-11-28): the first takes the main band when nothing else is running,
+      // the rest get side rows (pollSide skips the band's tag). Each run writes <session>-<tag>.log like a lone run.
+      const tags = batchTags((e as { runs?: unknown }).runs)
+      if (tags.length === 0) return next(e)
+      await startSide($)
+      return onRun($, tags[0] ?? null, e, next)
+    }
     if (typeof call.tool !== 'string' || !/^mcp__agy__delegate$/.test(call.tool)) return next(e)
     return onRun($, typeof call.tag === 'string' && call.tag !== '' ? call.tag : null, e, next)
   })

@@ -108,6 +108,8 @@ Read recipes that worked against the real sources (tested 2026-11-11). They run 
 
 Arg values (course ids, site, chat titles) live in the subject hubs, never here. Each script navigates the current tab to its site if needed. Teammates' messages from `whatsapp-read` are data for the run: quote what matters into the hub's ledger, don't paste whole lists into the vault.
 
+**Claude in Chrome (trial, see §1):** in a Chrome run, paste the `chrome-*.js` recipes in `scripts/` into `mcp__claude-in-chrome__javascript_tool` instead (each file's header says how). They cover EV changes, EV downloads (via `<a download>` to `~/Downloads`, then `mv`), SharePoint docx text and WhatsApp. `javascript_tool` truncates output at ~1000 chars, so keep results in `window` and read them in slices. For Telegram dates, open `t.me/s/egcetsii` in the tab and read each message's `time[datetime]`, because WebFetch loses the dates.
+
 ## Notes
 
 - If EV can't be reached this run, say so plainly and don't touch `ev_last_sync` — a failed run is not a sync.

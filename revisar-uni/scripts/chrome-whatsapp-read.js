@@ -39,3 +39,11 @@ head + '\n' + [...msgs.values()].filter(m => m.ts >= CUTOFF).sort((a, b) => a.ts
 // - To clear a draft, execCommand('selectAll'/'delete') does NOT work; use computer key "ctrl+a Delete" with the box focused.
 // - Check the header is the right chat and re-read the chat for new messages right before sending.
 // - SharePoint REST (sharepoint-changed.js logic) also runs inline via javascript_tool on a tab at the site URL (same-origin fetch of /_api/v2.0/drive).
+
+// 2026-11-29 notes (sweep of 8 class groups, worked):
+// - Wrap step 2 as window._read(CUTOFF) storing lines in window._all[head]; for busy chats run it fire-and-forget
+//   (`window._read(c).then(r=>window._last=r)`) and poll window._last, since a long scroll exceeds the 45 s CDP timeout.
+// - To read long results without the ~1000-char truncation: write them into an off-screen <article id="_cdump">
+//   (position:fixed;left:-99999px) and call get_page_text, which returns that article whole (~20 KB fine).
+// - Step-1 coords ×(1568/1920) gave the right click point; the found row is centred, so it lands at y≈448 every time.
+// - Scroll-up stops when WhatsApp Web has no more history loaded (some groups only reached Oct/Nov); a 150-iteration cap cut a busy group.

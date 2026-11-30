@@ -1,12 +1,11 @@
 ---
 name: cerrar-chat
-description: Session closing ritual — persist to vault and memory, check wikilinks, sync the setup repos.
-disable-model-invocation: true
+description: Session closing ritual — persist to vault and memory, check wikilinks, sync the setup repos. Use only when Lucas asks to close the chat ("/cerrar-chat", "cierra el chat", "cerramos"), never on your own initiative.
 ---
 
 # Cerrar Chat
 
-Session closing ritual. Runs only when Lucas types `/cerrar-chat` (`disable-model-invocation` is on, kept by Lucas 2026-11-28). If he asks for the close in prose (e.g. "advisor y /cerrar-chat", said out of habit: the advisor is off), ask him to type the command.
+Session closing ritual. Runs when Lucas asks for it, typed as `/cerrar-chat` or in prose ("cierra el chat", "y cerramos"). Never start it on your own, not even at a clean breakpoint. `disable-model-invocation` was removed 2026-11-30 (Lucas, after the 2026-11-30 audit: 27 prose requests vs 28 slash in 4 days, and the flag made Claude refuse or redo the steps by hand).
 
 This skill is the single source for the closing ritual (`CLAUDE.md` § "Session closing" points here). The general vault/memory rules it applies live in `feedback_memoria_vault`.
 

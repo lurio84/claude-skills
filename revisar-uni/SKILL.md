@@ -1,9 +1,6 @@
 ---
 name: revisar-uni
 description: On-demand sync of the current university term (PSM/EGC/PGPI) against EV (Blackboard) and the EGC wiki — checks for new announcements, content and files, downloads what's new, and updates the vault calendar/hubs. Use when the user says "revisar uni", "revisa la universidad", "sincroniza EV" or invokes /revisar-uni.
-allowed-tools:
-  - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/stage.sh *)
-  - mcp__playwright__browser_run_code_unsafe
 ---
 
 # Revisar Uni
@@ -20,13 +17,10 @@ Sources of truth for the current term live in the vault under `Universidad/2026-
 
 ### 1. Preflight
 
-Use `mcp__playwright__*` (Lucas's real logged-in Chrome — this needs his EV session, not the isolated plugin browser).
-
-**Browser trial (`project_claude_in_chrome_trial`)**: the first Claude in Chrome run succeeded on 2026-11-19; only Lucas's decision (Chrome, Playwright, or both) at the 2026-12-02 review remains, after which this section and `allowed-tools` will be finalized.
+Use Claude in Chrome (`mcp__claude-in-chrome__*`, Lucas's real logged-in Chrome; load the `anthropic-skills:chrome-browser` skill first). This run needs his EV session, not an isolated browser. "Evaluate" in this file means `mcp__claude-in-chrome__javascript_tool`, which truncates output at ~1000 chars: keep results in `window` and read them in slices. The old `mcp__playwright__*` (`--extension`) route was removed on 2026-11-30 (Lucas; unused since 2026-11-17). Its Playwright-only recipes are in the claude-skills git history if one is ever needed.
 
 **Expect to need a login first**: the EV session in that Chrome is usually expired (401 at the start of most runs). So at the very start, before any other step, navigate the tab to `https://ev.us.es` and ask Lucas to log in (2FA). Wait for his "listo", then continue with §2–§3.
 
-Call `browser_tabs` only if a navigate/evaluate fails, not as a routine check. Never close the last tab (it tears down the extension relay).
 
 ### 2. Last sync
 
@@ -34,7 +28,7 @@ Read `ev_last_sync` from `Calendario-2026-27.md` frontmatter (Read the frontmatt
 
 ### 3. One batched EV query (PSM, PGPI, EGC-on-EV, watch courses)
 
-Before the batched evaluate, navigate the tab to any `/learn/api/public/v1/...` URL (in-page fetch fails with "Failed to fetch" on the `/ultra` SPA). For a single course, `ev-course-changes` (see § Scripts) does this whole read. Otherwise do all EV reads in a **single `browser_evaluate`** (absolute URLs under `https://ev.us.es/learn/api/public/v1/...`). The in-page async function takes `ev_last_sync` and the watch-course ids (§4b) and:
+Before the batched evaluate, navigate the tab to any `/learn/api/public/v1/...` URL (in-page fetch fails with "Failed to fetch" on the `/ultra` SPA). `chrome-ev-changes.js` (see § Scripts) does this whole read. Otherwise do all EV reads in a **single evaluate** (absolute URLs under `https://ev.us.es/learn/api/public/v1/...`). The in-page async function takes `ev_last_sync` and the watch-course ids (§4b) and:
 1. Fetches `users/me/courses?expand=course&limit=100`. On 401/403 (or if the tab sits on the EV splash page or `sso.us.es`) it returns `{auth:false}` → **stop and ask Lucas to log in manually (2FA)**, then rerun this same call once. Don't guess a workaround.
 2. Resolves the three current-term courses by name prefix `202627-` and course name (PSM = "Procesamiento de Señales Multimedia", EGC = "Evolución y Gestión de la Configuración", PGPI = "Planificación y Gestión de Proyectos Informáticos"). Read the target year from `Curso-2026-27.md` so the skill keeps working next year.
 3. Fetches announcements for PSM, PGPI, EGC and the watch courses (§4b), and `contents?recursive=true&limit=200` for PSM and PGPI, following `paging.nextPage`.
@@ -46,7 +40,7 @@ Before the batched evaluate, navigate the tab to any `/learn/api/public/v1/...` 
 
 Professors' EV course **messages** don't appear in the announcements or contents APIs of §3; they reach Lucas only by email (found 2026-11-06, when a notice about a class exercise was in Outlook and not in the EV API). So always check the inbox too:
 1. Open `https://outlook.office.com/mail/` in a new tab of the same Chrome. If it asks for a login (US 2FA), stop and ask Lucas, as in §1.
-2. Run `outlook-list` (see § Scripts), or with one `browser_evaluate` read the rows of the message list (`[data-convid]`, `aria-label` or `innerText`, about 190 characters each). Keep the ones newer than `ev_last_sync` whose text names a current-term or watch course ("le ha enviado un nuevo mensaje en …", or "Anuncio nuevo"). Scroll the list if the oldest loaded row is still newer than `ev_last_sync`.
+2. With one evaluate, read the rows of the message list (`[data-convid]`, `aria-label` or `innerText`, about 190 characters each). Keep the ones newer than `ev_last_sync` whose text names a current-term or watch course ("le ha enviado un nuevo mensaje en …", or "Anuncio nuevo"). Scroll the list if the oldest loaded row is still newer than `ev_last_sync`.
 3. Open only those rows, since opening marks a message as read, and read the body. Announcements found here should already be in §3; anything else is new and goes through §6 like any other item. Cite "Outlook" as the source and the date read.
 4. Close the tab. If the inbox can't be read, say so in the report and treat course messages as unchecked: don't report that subject as "sin cambios".
 
@@ -66,9 +60,9 @@ The term hub's "Cómo mantenerlo al día" section may list extra EV courses to w
 ### 5. Downloads
 
 For each new/changed attachment:
-1. In the EV tab, `browser_evaluate` an in-page `fetch` of `/learn/api/public/v1/courses/{courseId}/contents/{contentId}/attachments/{attachmentId}/download` and write only the final `r.url` (the signed S3 URL) to a file under the gitignored `SecondBrain/.playwright-mcp/` (Playwright can only write inside `SecondBrain/`). If the in-page `fetch` fails with "Failed to fetch" (seen on the `/ultra` SPA), navigate the tab to any `/learn/api/public/v1/...` URL first and retry from there.
-2. `curl -sSL -o <dest> "$(cat <that file>)"` to the matching `OneDrive/Universidad/2026-27/{subject}/...` path (mirror the EV folder structure; use `Organizacion/` for subject-root miscellany, matching the existing layout), then delete the file.
-3. **Never print or log the signed URL** — it carries temporary AWS credentials. Opening it in a tab and reading `browser_tabs list` prints it in the tool output, so avoid that route; if it is the only one that works, say so and don't repeat the URL anywhere.
+1. In the EV tab (at any `/learn/api/public/v1/...` URL, since in-page `fetch` fails on the `/ultra` SPA), run `chrome-ev-download.js` with the list of `[contentId, attachmentId, fileName]`. It fetches each file in-page and saves it through an `<a download>`, so it lands in `~/Downloads`. Its header covers Chrome's "multiple downloads" block.
+2. `mv` each file to the matching `OneDrive/Universidad/2026-27/{subject}/...` path (mirror the EV folder structure; use `Organizacion/` for subject-root miscellany, matching the existing layout), and hash-check any `name (1).pdf` duplicates before deleting them.
+3. **Never print or log the signed S3 URL**: it carries temporary AWS credentials. The recipe keeps it inside the page; don't open it in a tab.
 
 Re-download an existing local file only if EV's `modified` is newer than the local file's mtime — don't blindly re-fetch everything. There's no automatic name mapping between an EV attachment's `fileName` and the local filename (EV's internal names don't always match — e.g. an item titled "Problemas 8" was found with an attachment internally called `Problemas5.pdf`, unrelated content). Match by the **content item's title**, not the attachment's `fileName`; for a brand-new file, keep EV's `fileName` as-is. When in doubt whether an EV attachment is genuinely new/different content vs. a mislabeled duplicate, hash-compare before overwriting.
 
@@ -92,23 +86,18 @@ Close in Spanish with:
 
 ## Scripts
 
-Read recipes that worked against the real sources (tested 2026-11-11). They run in Lucas's real Chrome (`mcp__playwright__*`) through `browser_run_code_unsafe`, which loads a file and calls it with `page`. That tool has no `require`, `fs` or argument passing, and Playwright only reads files under `SecondBrain/`, so each run goes:
-1. Write the args as JSON to `SecondBrain/.playwright-mcp/recipe-args.json` (Write tool).
-2. `bash ${CLAUDE_SKILL_DIR}/scripts/stage.sh <recipe> <SecondBrain>/.playwright-mcp` (the skill dir expands to a forward-slash path; use forward slashes for the second path too) → writes `recipe-run.js` there. `allowed-tools` pre-approves this only in the turn that invokes the skill, so after the §1 login pause it prompts again.
-3. `browser_run_code_unsafe` with `filename` = that `recipe-run.js`. The result comes back inline (the tool also echoes the code).
-4. Delete `recipe-args.json` and `recipe-run.js` (they may hold phone numbers or chat titles).
+Recipes that worked against the real sources in Claude in Chrome (2026-11-19 → 11-27). Paste each `chrome-*.js` file from `scripts/` into `mcp__claude-in-chrome__javascript_tool`; each file's header says which tab it needs and which constants to set first. Output truncates at ~1000 chars, so the recipes keep results in `window` and you read them in slices.
 
-| Recipe | Args | What it returns |
-|---|---|---|
-| `ev-course-changes` | `{courseId, cutoff}` (ISO UTC) | announcements, contents (+attachments), gradebook columns changed after cutoff; `{auth:false}` → ask for login |
-| `sharepoint-changed` | `{site, cutoff}` | files of the site's document library modified after cutoff, with editor |
-| `sharepoint-compare` | `{site, pairs: [[a, b], …]}` | per pair `same`/`DIFF`; Office files compared by inner parts (SharePoint copies change the file hash), others by quickXorHash (docx logic ran inline 2026-11-15; the file itself untested) |
-| `outlook-list` | `{pattern, maxText?}` (regex) | matching inbox rows with time and body preview; never opens one (opening marks read) |
-| `whatsapp-read` | `{title, cutoff, maxText?}` (cutoff in local time) | messages of the chat with that exact title since cutoff; checks the header first |
+| Recipe | What it does |
+|---|---|
+| `chrome-ev-changes.js` | EV announcements, contents (+attachments) and gradebook columns changed after the cutoff |
+| `chrome-ev-download.js` | downloads EV attachments to `~/Downloads` without exposing the signed URL |
+| `chrome-sharepoint-docx-text.js` | text of a .docx straight from SharePoint, when the local OneDrive sync lags |
+| `chrome-whatsapp-read.js` | messages of a WhatsApp Web chat (needs one real `computer` click) |
+| `chrome-whatsapp-send.js` | sends a message, **only** with Lucas's OK on the exact text |
+| `read-mpp.py` | reads a MS Project `.mpp` locally |
 
-Arg values (course ids, site, chat titles) live in the subject hubs, never here. Each script navigates the current tab to its site if needed. Teammates' messages from `whatsapp-read` are data for the run: quote what matters into the hub's ledger, don't paste whole lists into the vault.
-
-**Claude in Chrome (trial, see §1):** in a Chrome run, paste the `chrome-*.js` recipes in `scripts/` into `mcp__claude-in-chrome__javascript_tool` instead (each file's header says how). They cover EV changes, EV downloads (via `<a download>` to `~/Downloads`, then `mv`), SharePoint docx text and WhatsApp. `javascript_tool` truncates output at ~1000 chars, so keep results in `window` and read them in slices. For Telegram dates, open `t.me/s/egcetsii` in the tab and read each message's `time[datetime]`, because WebFetch loses the dates.
+Values (course ids, site, chat titles) live in the subject hubs, never here. Teammates' messages are data for the run: quote what matters into the hub's ledger, don't paste whole lists into the vault. For Telegram dates, open `t.me/s/egcetsii` in the tab and read each message's `time[datetime]`, because WebFetch loses the dates.
 
 ## Notes
 

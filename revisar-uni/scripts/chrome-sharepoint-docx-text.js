@@ -22,3 +22,10 @@ const doc = new DOMParser().parseFromString(xml, 'application/xml');
 window._ps = [...doc.getElementsByTagNameNS(W, 'p')].map(p => [...p.getElementsByTagNameNS(W, 't')].map(t => t.textContent).join('')).filter(t => t.trim());
 'paras ' + window._ps.length + ' smallCaps ' + doc.getElementsByTagNameNS(W, 'smallCaps').length;
 // Next call, e.g.: window._ps.filter(p => /3\.416/.test(p)).join('\n\n').slice(0, 1900)
+
+// 2026-12-02 (worked): list every file modified after a cutoff, inline on a tab at the site (any _api URL of it):
+//   const B='/sites/<site>/_api/v2.0/drive/items/'; const hits=[];
+//   async function walk(id,p){const j=await (await fetch(B+id+'/children?$select=id,name,size,lastModifiedDateTime,folder&$top=500')).json();
+//     for(const x of j.value||[]){ if(x.lastModifiedDateTime>CUT) hits.push(p+'/'+x.name+' '+x.lastModifiedDateTime); if(x.folder) await walk(x.id,p+'/'+x.name);} }
+//   await walk('root',''); JSON.stringify(hits)
+// Folder lastModifiedDateTime does NOT change when a child changes: walk the tree, don't trust the root listing.

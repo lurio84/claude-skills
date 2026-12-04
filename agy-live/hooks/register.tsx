@@ -311,15 +311,6 @@ function isDelegar(cmd: unknown): boolean {
   return typeof cmd === 'string' && (cmd.includes('agy_run.py') || cmd.includes('cierre-delegar.ps1'))
 }
 
-// The tags of an mcp__agy__delegate_batch call: `runs` is a list of { tag, ... } (a JSON string tolerated too).
-export function batchTags(runs: unknown): string[] {
-  let list = runs
-  if (typeof list === 'string') { try { list = JSON.parse(list) } catch { return [] } }
-  if (!Array.isArray(list)) return []
-  return list.map(r => (r && typeof r === 'object' ? (r as { tag?: unknown }).tag : undefined))
-    .filter((t): t is string => typeof t === 'string' && t !== '')
-}
-
 export function tagOf(cmd: unknown): string | null {
   if (typeof cmd !== 'string') return null
   if (cmd.includes('agy_run.py')) return /\s--tag(?:\s+|=)["']?([\w.-]+)/i.exec(cmd)?.[1] ?? null
@@ -333,16 +324,18 @@ export function isLaunch(cmd: unknown): boolean {
 }
 
 // One band handler for every way a run starts: untagged -> main band; tagged -> main band if nothing else is running,
-// else side line. Since 2026-11-25 Claude starts runs through the MCP tool mcp__agy__delegate (tools/agy_mcp.py), whose
-// call Claude Code moves to a native background task after two minutes; a shell launch of agy_run.py still works.
-async function onRun($: EngineInterface, tag: string | null, e: unknown, next: (e: any) => Promise<any>) {
+// else side line. Since 2026-11-25 Claude starts runs through the MCP tool mcp__agy__delegate (tools/agy_mcp.py); since
+// 2026-12-04 that call is an MCP task and returns at once, before the run's log exists, so for it (`detached`) the band
+// is not settled on return: the 1 s poll ends it on the log footer, or after 60 s with no header (a blocked run).
+// A call that was denied or refused (tool error) settles at once as before. A shell launch of agy_run.py still works.
+async function onRun($: EngineInterface, tag: string | null, e: unknown, next: (e: any) => Promise<any>, detached = false) {
   if (tag !== null && ((await read($, phase)) === 'running' || (await read($, side)).length > 0)) {
     await startSide($)
     return next(e)
   }
   await watch($, tag)
   const ran = await next(e)
-  await settle($)
+  if (!detached || ran?.deny !== undefined || ran?.isError === true) await settle($)
   return ran
 }
 
@@ -543,16 +536,8 @@ export const register: Register = on => {
   // No { tool } matcher: with one, the hook never fired for this MCP tool (live check 2026-11-25), so match by name here.
   on('tool.call', async ($, e, next) => {
     const call = e as { tool?: unknown; tag?: unknown }
-    if (call.tool === 'mcp__agy__delegate_batch') {
-      // Several tagged runs at once (since 2026-11-28): the first takes the main band when nothing else is running,
-      // the rest get side rows (pollSide skips the band's tag). Each run writes <session>-<tag>.log like a lone run.
-      const tags = batchTags((e as { runs?: unknown }).runs)
-      if (tags.length === 0) return next(e)
-      await startSide($)
-      return onRun($, tags[0] ?? null, e, next)
-    }
     if (typeof call.tool !== 'string' || !/^mcp__agy__delegate$/.test(call.tool)) return next(e)
-    return onRun($, typeof call.tag === 'string' && call.tag !== '' ? call.tag : null, e, next)
+    return onRun($, typeof call.tag === 'string' && call.tag !== '' ? call.tag : null, e, next, true)
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

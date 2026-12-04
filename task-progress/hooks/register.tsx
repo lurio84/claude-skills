@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Task } from '../types'
+import type { Durations, Task } from '../types'
 
 const PANE = 'task-logs'
 const TAIL = 200 // log lines kept per task
@@ -69,6 +69,30 @@ function smooth(t: Task, now: number) {
   const rate = t.frac / (t.changedAt - t.startedAt)
   const cap = t.total ? (t.cur! + 1) / t.total : t.frac + 0.05
   return Math.min(t.frac + rate * (now - t.changedAt), cap - 0.002, 0.999)
+}
+
+const DURATIONS = 'durations' // `$.store` key: past run times per command, shared by every session
+const MAX_KEPT = 300 // commands remembered; the least recently run go first
+const MAX_KEY = 1000 // longer commands (inline scripts, heredocs) are one-offs: not kept, so 300 entries stay far under the 4 MiB store cap
+const ESTIMATE_CAP = 0.95 // a run slower than its average waits here instead of pretending to be done
+
+/** A command's history key: the command with its whitespace collapsed. */
+export const keyOf = (command: string) => command.trim().replace(/\s+/g, ' ')
+
+/** History after a run of `ms` that exited 0: a moving average (newest run weighs 0.3), oldest entries dropped past MAX_KEPT. */
+export function remember(history: Durations, key: string, ms: number, now: number): Durations {
+  const old = history[key]
+  const next = { ...history, [key]: old ? { ms: Math.round(old.ms * 0.7 + ms * 0.3), n: old.n + 1, at: now } : { ms, n: 1, at: now } }
+  const keys = Object.keys(next)
+  if (keys.length <= MAX_KEPT) return next
+  const keep = new Set(keys.sort((a, b) => next[b]!.at - next[a]!.at).slice(0, MAX_KEPT))
+  return Object.fromEntries(Object.entries(next).filter(([k]) => keep.has(k)))
+}
+
+/** Time-based fill for a running task whose log gives no number: elapsed against its past average, held at ESTIMATE_CAP. */
+export function estimate(t: Task, now: number) {
+  if (t.endedAt !== null || t.frac !== null || !t.expectMs) return null
+  return Math.min(ESTIMATE_CAP, (now - t.startedAt) / t.expectMs)
 }
 
 const mix = (a: number[], b: number[], k: number) =>
@@ -181,6 +205,15 @@ export const register: Register = on => {
         if (f?.exitCode === undefined) continue // still running, or lost (no toast for those)
         $.ui.toast(`${f.exitCode === 0 ? '✓' : `✗ exit ${f.exitCode}`}  ${t.label} · ${clock(now - t.startedAt)}`)
       }
+      // After the toasts: a store write can reject (4 MiB cap, another session holding its lock), and the history is a nicety.
+      const done = list.filter(t => t.key && t.key.length <= MAX_KEY && fresh[t.id]?.exitCode === 0)
+      if (done.length > 0) {
+        try {
+          let history = ((await $.store.get(DURATIONS)) ?? {}) as Durations
+          for (const t of done) history = remember(history, t.key!, now - t.startedAt, now)
+          await $.store.set(DURATIONS, history)
+        } catch {}
+      }
     })
 
     return next(e)
@@ -197,9 +230,12 @@ export const register: Register = on => {
     // Claude Code writes background output to %TEMP%\claude\<cwd with :\/ as dashes>\<session id>\tasks\<id>.output
     // Kept even when the file is not there yet: the poll retries it every second.
     const path = temp ? `${temp}\\claude\\${cwd.replace(/[:\\/]/g, '-')}\\${session}\\tasks\\${id}.output` : null
+    const key = keyOf(e.command)
+    const past = (((await $.store.get(DURATIONS)) ?? {}) as Durations)[key]
     const task: Task = {
       id, label: e.description || e.command.slice(0, 60), path, startedAt: now, endedAt: null, exitCode: null,
       cur: null, total: null, frac: null, changedAt: now, note: path ? '' : '(TEMP not set: no log)', tail: [],
+      key, expectMs: past?.ms ?? null,
     }
     await update($, tasks, all => [...all.filter(t => t.id !== id), task].slice(-20))
 
@@ -244,11 +280,16 @@ export const register: Register = on => {
               </Text>
             )
           }
-          const shownFrac = smooth(t, now)
+          // A number from the log wins; else the past average fills the bar by time, its percent marked `~`.
+          const guess = estimate(t, now)
+          const shownFrac = smooth(t, now) ?? guess
           const eta = t.frac !== null && t.frac > 0.02 && t.frac < 1 && t.changedAt > t.startedAt
-            ? `ETA ${clock(((t.changedAt - t.startedAt) * (1 - t.frac)) / t.frac - (now - t.changedAt))}` : ''
+            ? `ETA ${clock(((t.changedAt - t.startedAt) * (1 - t.frac)) / t.frac - (now - t.changedAt))}`
+            : guess !== null && guess < ESTIMATE_CAP ? `ETA ~${clock(t.expectMs! - (now - t.startedAt))}` : ''
           const count = t.total !== null ? `${t.cur}/${t.total}` : ''
-          const pct = shownFrac !== null ? `${String(Math.floor(shownFrac * 100)).padStart(3)}%` : '    '
+          const pct = shownFrac === null ? '    '
+            : guess !== null && smooth(t, now) === null ? `~${String(Math.floor(shownFrac * 100)).padStart(2)}%`
+            : `${String(Math.floor(shownFrac * 100)).padStart(3)}%`
           const suffix = [clock(end - t.startedAt), cols < 90 ? '' : eta, cols < 100 ? '' : count].filter(Boolean).join(' · ')
           return (
             <Box key={t.id} flexDirection="column">

@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BLIND_PIPE, parse } from './register'
+import { BLIND_PIPE, estimate, keyOf, parse, remember } from './register'
+import type { Task } from '../types'
 
 test('an explicit PROGRESS line wins over the last line', async () => {
   const p = parse('loading\nPROGRESS 5/18 mago_ref_side\nsome other line 3/4\n')
@@ -34,4 +35,29 @@ test("BLIND_PIPE flags filter pipes that hide a background job output", async ()
   expect(BLIND_PIPE.test('Get-Content log | Select-Object -Last 5')).toBe(true)
   expect(BLIND_PIPE.test('python transcribe.py a.wav out.txt')).toBe(false)
   expect(BLIND_PIPE.test('python agy_run.py --dir x --prompt-file p.txt | Out-File -Encoding utf8 out.txt')).toBe(false)
+})
+
+const running = (over: Partial<Task>): Task => ({
+  id: 't', label: 'x', path: null, startedAt: 0, endedAt: null, exitCode: null,
+  cur: null, total: null, frac: null, changedAt: 0, note: '', tail: [], ...over,
+})
+
+test('a command with no number in its log fills by time against its past average, held at 95 %', async () => {
+  expect(estimate(running({ expectMs: 40_000 }), 10_000)).toBe(0.25)
+  expect(estimate(running({ expectMs: 40_000 }), 90_000)).toBe(0.95)
+  expect(estimate(running({ expectMs: null }), 10_000)).toBe(null) // never ran before
+  expect(estimate(running({ expectMs: 40_000, frac: 0.5 }), 10_000)).toBe(null) // a real number wins
+  expect(estimate(running({ expectMs: 40_000, endedAt: 5_000, exitCode: 0 }), 10_000)).toBe(null)
+  expect(estimate(running({}), 10_000)).toBe(null) // a row saved before expectMs existed
+})
+
+test('remember keeps a moving average per command and drops the least recently run past 300', async () => {
+  let h = remember({}, keyOf('npm  run	build '), 40_000, 1)
+  expect(Object.keys(h)).toEqual(['npm run build'])
+  h = remember(h, 'npm run build', 50_000, 2)
+  expect(h['npm run build']).toEqual({ ms: 43_000, n: 2, at: 2 })
+  for (let i = 0; i < 300; i++) h = remember(h, `cmd ${i}`, 1_000, 10 + i)
+  expect(Object.keys(h).length).toBe(300)
+  expect(h['npm run build']).toBe(undefined)
+  expect(h['cmd 0']).toEqual({ ms: 1_000, n: 1, at: 10 })
 })

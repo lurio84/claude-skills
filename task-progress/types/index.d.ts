@@ -14,7 +14,14 @@ export type Task = {
   changedAt: number
   note: string
   tail: string[]
+  /** The command, whitespace collapsed: the key its past durations are kept under in `$.store`. */
+  key?: string
+  /** Its average past duration (ms) when it last ran to exit 0; the bar fills by time against it when the log gives no number. */
+  expectMs?: number | null
 }
+
+/** Past run times per command, kept across sessions in `$.store` under `durations`. */
+export type Durations = Record<string, { ms: number; n: number; at: number }>
 
 declare module 'claude-code' {
   interface PluginState {

@@ -15,7 +15,7 @@ This skill is the single source for the closing ritual (`CLAUDE.md` § "Session 
 2-4 bullets of what was actually done in this chat.
 
 **Cost scales with what changed** (Lucas, 2026-11-18: «me gusta cerrar de forma consistente», same ritual every close but cheap when little changed; applied 2026-11-25):
-- **Trivial or no edits:** an ack, a single question already answered, waiting on a third party, copy-paste of something already prepared, or a chat with no file changes (Edit/Write or shell), nothing sent outside, no financial verdict, and nothing worth persisting. Say so in one line and jump straight to step 6. The "trivial" criterion lives here, not in the trigger.
+- **Minimal close (Lucas, 2026-12-06, setup audit):** a chat with no file changes (Edit/Write or shell) and no decisions: an ack, a question already answered, waiting on a third party, copy-paste of something already prepared; nothing sent outside, no financial verdict. Do one check that nothing is pending to persist, say so in one line, and end. No memory, wikilink or sync passes. The "minimal" criterion lives here, not in the trigger.
 - **Otherwise:** run steps 2-6, scoped as each step says.
 
 ### 2. Persist to the vault
@@ -29,7 +29,8 @@ Vault rules (`C:\Users\lucas\SecondBrain`):
 ### 3. Update memory
 Only if an active project changed state or new feedback came up. Edit the existing file in `memory/` (don't duplicate) and adjust its pointer in `MEMORY.md`. If nothing changed at that level, don't touch memory.
 - **Replace, don't append.** Rewrite the file's current-state lines. Never add a dated "Update …" section: the session log goes to the vault. Vault hubs work the same way: a hub holds current state, and dated logs go to the topic's `-Historico` note (or a dated `_archivo/` note). Index lines get the same treatment: rewrite the line, don't chain dated clauses onto it. (2026-10-24: a project memory grew from 13 to 39 KB through appended updates.)
-- **agy proposals.** If `Inbox/agy-propuestas-memoria.md` exists in the vault, treat each entry as a candidate (agy can't write memory). Check its source; save the ones that hold, under the usual rules; ask Lucas about any you can't verify. Then remove the handled entries from the file, or delete it if empty.
+- **One home per changing fact.** A fact that changes (a tool's on/off state, a setting, a project's status) lives in one file; other files link to it and never restate it. When it changes, edit only that file and its index line.
+- **Hot-index cap (one in, one out).** If a new or longer `MEMORY.md` line would push the index over its cap (top of `MEMORY.md`; run `python -I ~/.claude/skills/revisar-vault/health.py`, it warns when over), first shorten long lines. If it is still over, move one entry to `MEMORY-archivo.md` in this order: (1) paused or finished projects, (2) memories whose domain `CLAUDE.md` or an active project already links, (3) the least-read entry. The cap stays fixed; any change to it is discussed with Lucas.
 - A new memory goes to the hot index only if it passes the split rule at the top of `MEMORY.md`. Domain-gated references go to `MEMORY-archivo.md`.
 
 ### 4. Wikilink check (notes touched today)
@@ -58,7 +59,7 @@ As the final step, persist to remote by running the sync script (no hook does th
 powershell -ExecutionPolicy Bypass -File C:/Users/lucas/.claude/hooks/sync.ps1 -Label "<chat topic>" -Paths "<abs path>;<abs path>"
 ```
 
-`-Label`: 2-5 words naming this chat's topic (no quotes inside). `-Paths`: absolute Windows paths of every file this chat created or edited, from your own Edit/Write calls and shell edits (vault notes, memory files, skills, hooks), `;`-separated. Files already committed or unchanged are skipped. The script commits them first as `[label]`, then everything else (other open chats) as `[other chats]`, so the history shows which chat did what. On a trivial chat with no edits, run it without parameters.
+`-Label`: 2-5 words naming this chat's topic (no quotes inside). `-Paths`: absolute Windows paths of every file this chat created or edited, from your own Edit/Write calls and shell edits (vault notes, memory files, skills, hooks), `;`-separated. Files already committed or unchanged are skipped. The script commits them first as `[label]`, then everything else (other open chats) as `[other chats]`, so the history shows which chat did what.
 
 Show the result per repo. If any repo reports `PUSH FAILED` or `sin pushear`, tell Lucas (probably `gh` not logged in as `lurio84`). `COMMIT FAILED` usually means another chat was closing at the same time (`index.lock`): wait a few seconds and run the script again. Don't close declaring success if any repo didn't reach `pushed` / `up to date`.
 

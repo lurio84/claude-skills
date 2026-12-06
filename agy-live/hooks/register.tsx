@@ -1,24 +1,51 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Phase, SideRun } from '../types'
+import type { Phase, Provider, SideRun } from '../types'
 import { PAST_VERBS, VERBS } from './verbs'
 
-// Shows what Antigravity (agy) is doing while Claude delegates via agy_mcp.py / agy_run.py:
-// a Claude-style status above the prompt during the run, and the full log in a pane on /agy.
-// Source: ~/.claude/tools/live/<session id>.log, rewritten by agy_run.py on every run of this session.
+// Shows what Antigravity (agy) or DeepSeek is doing while Claude delegates via agy_mcp.py / agy_run.py
+// or deepseek_mcp.py / deepseek_run.py: a Claude-style status above the prompt during the run,
+// and the full log in a pane on /agy or /deepseek.
+// Source: ~/.claude/tools/live/<session id>[-<tag>].log (agy) and ds-<session id>[-<tag>].log (deepseek).
 const PANE = 'agy-live'
-const TITLE = 'agy (Antigravity)'
 const lines = atom({ plugin: 'agy-live', key: 'lines' } as const, [], { shape: 'lines-1' })
+const paneLines = atom({ plugin: 'agy-live', key: 'paneLines' } as const, [], { shape: 'lines-1' })
 const phase = atom({ plugin: 'agy-live', key: 'phase' } as const, 'idle' as Phase)
+const provider = atom({ plugin: 'agy-live', key: 'provider' } as const, 'agy' as Provider)
 const elapsed = atom({ plugin: 'agy-live', key: 'elapsed' } as const, 0)
 const frame = atom({ plugin: 'agy-live', key: 'frame' } as const, 0)
 const shownTokens = atom({ plugin: 'agy-live', key: 'shownTokens' } as const, 0)
 const side = atom({ plugin: 'agy-live', key: 'side' } as const, [] as SideRun[])
 
+export type ProviderConfig = {
+  base: string       // messageColor
+  light: string      // shimmerColor
+  rowLabel: string   // side-row prefix ("agy" / "deepseek")
+  errorName: string  // error line ("Antigravity" / "DeepSeek")
+  paneTitle: string  // pane title for /agy and /deepseek
+}
+
+export const PROVIDERS: Record<Provider, ProviderConfig> = {
+  agy: {
+    base: '#4285F4',
+    light: '#A8C7FA',
+    rowLabel: 'agy',
+    errorName: 'Antigravity',
+    paneTitle: 'agy (Antigravity)',
+  },
+  deepseek: {
+    base: '#2DD4BF',
+    light: '#99F6E4',
+    rowLabel: 'deepseek',
+    errorName: 'DeepSeek',
+    paneTitle: 'deepseek (DeepSeek)',
+  },
+}
+
 // Behaviour copied from Claude's spinner: constants and formulas read from the bundled JS of claude.exe
-// (first read 2026-11-05; re-read against 2.1.322 on 2026-11-12, see ../SPEC.md). Only the colour differs: blue,
-// so the band can't be confused with Claude's orange spinner right above it.
+// (first read 2026-11-05; re-read against 2.1.322 on 2026-11-12, see ../SPEC.md). Only the colour differs
+// per provider (see PROVIDERS above), so the band can't be confused with Claude's orange spinner right above it.
 const GLYPHS = ['·', '✢', '*', '✶', '✻', '✽']   // non-Ghostty frames
 const GLYPH_PERIOD = 2000   // Hn: one smooth there-and-back through the frames every 2 s
 const SWEEP_PAD = 10        // me
@@ -27,8 +54,6 @@ const SWEEP_SLOW = 200      // $n: ms per char otherwise
 const SNAP_CHARS = 2000     // Gn: the token counter jumps instead of animating past this gap
 const SHOW_TIMER_MS = 16000 // Qn: elapsed time shows after this even with no tokens
 const THINKING_STEPS: [number, string][] = [[45000, 'deep in thought'], [30000, 'thinking some more'], [20000, 'thinking more'], [10000, 'still thinking']]
-const BLUE = '#4285F4'    // messageColor
-const LIGHT = '#A8C7FA'   // shimmerColor
 const RED = '#AB2B3F'     // Claude's stall colour, rgb(171,43,63)
 const ERROR = '#EA4335'
 const WARNING = '#FFC107' // `warning` of Claude's dark theme, rgb(255,193,7) (theme table of 2.1.322, read 2026-11-12)
@@ -77,7 +102,7 @@ export function headerTime(header: string | undefined): number | null {
 
 // Whether a run's footer indicates success. Repo changes during a run are informational only (since 2026-11-26).
 export function footerOk(footer: string): boolean {
-  return footer.includes('SUCCESS')
+  return /\bsuccess\b/i.test(footer)
 }
 
 // Claude's effort suffix on the thinking label (" with high effort"), from the header's "model/effort" field:
@@ -88,14 +113,51 @@ export function effortSuffix(header: string | undefined): string {
   return effort ? ` with ${effort} effort` : ''
 }
 
-// Tag of the run the main band follows: null = an untagged run (<id>.log), a name = a lone tagged run (<id>-<tag>.log).
+// Provider and tag of the run the main band follows: tag null = untagged (<id>.log / ds-<id>.log),
+// a name = tagged (<id>-<tag>.log / ds-<id>-<tag>.log).
+let bandProvider: Provider = 'agy'
 let bandTag: string | null = null
+
+export function logFileName(sid: string, prov: Provider, tag: string | null): string {
+  const base = prov === 'deepseek' ? `ds-${sid}` : sid
+  return `${base}${tag ? `-${tag}` : ''}.log`
+}
+
+export function parseLogName(name: string, sid: string): { provider: Provider; tag: string | null } | undefined {
+  if (!name.endsWith('.log')) return undefined
+  const stem = name.slice(0, -4)
+  if (stem === sid) return { provider: 'agy', tag: null }
+  if (stem.startsWith(`${sid}-`)) {
+    const tag = stem.slice(sid.length + 1)
+    return tag ? { provider: 'agy', tag } : undefined
+  }
+  const dsBase = `ds-${sid}`
+  if (stem === dsBase) return { provider: 'deepseek', tag: null }
+  if (stem.startsWith(`${dsBase}-`)) {
+    const tag = stem.slice(dsBase.length + 1)
+    return tag ? { provider: 'deepseek', tag } : undefined
+  }
+  return undefined
+}
+
+export type LogEntry = { name: string; mtimeMs: number }
+
+// Pick the most recent log file of this session for a given provider (/agy -> agy only, /deepseek -> deepseek only).
+export function pickProviderLog(entries: LogEntry[], sid: string, prov: Provider): string | undefined {
+  let best: LogEntry | undefined
+  for (const f of entries) {
+    const parsed = parseLogName(f.name, sid)
+    if (!parsed || parsed.provider !== prov) continue
+    if (!best || f.mtimeMs > best.mtimeMs) best = f
+  }
+  return best?.name
+}
 
 async function load($: EngineInterface): Promise<string> {
   const home = (await $.env.get('USERPROFILE')) ?? ''
   let text = ''
   try {
-    text = String(await $.fs.read(`${home}\\.claude\\tools\\live\\${await $.session.id()}${bandTag ? `-${bandTag}` : ''}.log`))
+    text = String(await $.fs.read(`${home}\\.claude\\tools\\live\\${logFileName(await $.session.id(), bandProvider, bandTag)}`))
   } catch {
     return ''
   }
@@ -103,12 +165,28 @@ async function load($: EngineInterface): Promise<string> {
   return text
 }
 
-async function watch($: EngineInterface, tag: string | null = null, handover = false): Promise<void> {
-  // A later command that only mentions agy_run.py (a grep, a cat) must not reset a band that is already running.
+async function loadPane($: EngineInterface, prov: Provider): Promise<void> {
+  const home = (await $.env.get('USERPROFILE')) ?? ''
+  const dir = `${home}\\.claude\\tools\\live`
+  const sid = await $.session.id()
+  let entries: { name: string; kind: string; mtimeMs: number }[] = []
+  try { entries = await $.fs.list(dir) } catch { entries = [] }
+  const name = pickProviderLog(entries.filter(f => f.kind === 'file'), sid, prov)
+  let text = ''
+  if (name) {
+    try { text = String(await $.fs.read(`${dir}\\${name}`)) } catch { text = '' }
+  }
+  await update($, paneLines, () => text ? text.replace(/^﻿/, '').split(/\r?\n/) : [])
+}
+
+async function watch($: EngineInterface, prov: Provider = 'agy', tag: string | null = null, handover = false): Promise<void> {
+  // A later command that only mentions agy_run.py/deepseek_run.py (a grep, a cat) must not reset a band that is already running.
   if ((await read($, phase)) === 'running') return
+  bandProvider = prov
   bandTag = tag
+  await update($, provider, () => prov)
   // the band's run no longer needs its side row (the side poll would take up to a second to drop it)
-  if (tag !== null) await update($, side, rs => rs.filter(r => r.tag !== tag))
+  await update($, side, rs => rs.filter(r => !(r.provider === prov && r.tag === (tag ?? ''))))
   const current = (await load($)).replace(/^﻿/, '')
   // Handover race: the run chosen by stop() wrote its footer between the scan and now. Run the normal end path on it.
   if (handover && current.startsWith('=====') && /\n----- /.test(current)) {
@@ -183,10 +261,13 @@ async function watch($: EngineInterface, tag: string | null = null, handover = f
     const now = await $.clock.now()
     // While the band follows a tagged run, a new untagged run (e.g. chained after one that ended) takes the band;
     // the tagged run goes on as a side line.
-    if (bandTag !== null && (await scanRuns($)).some(r => r.tag === null && r.running)) {
-      await stop($, 'idle')
-      await startSide($)
-      return watch($, null)
+    if (bandTag !== null) {
+      const untagged = (await scanRuns($)).filter(r => r.tag === null && r.running).sort((a, b) => a.start - b.start)[0]
+      if (untagged) {
+        await stop($, 'idle')
+        await startSide($)
+        return watch($, untagged.provider, null)
+      }
     }
     const seconds = Math.round((now - startedAt) / 1000)
     const header = text.replace(/^﻿/, '').split(/\r?\n/)[0]
@@ -199,7 +280,7 @@ async function watch($: EngineInterface, tag: string | null = null, handover = f
     if (isNewRun && runHeader === undefined) { if (header?.startsWith('=====')) runHeader = header }
     else if (isNewRun && header !== runHeader && header?.startsWith('=====') && !/\n----- /.test(text)) {
       await stop($, 'idle')
-      return watch($, bandTag)
+      return watch($, bandProvider, bandTag)
     }
     // the timer counts from the run's own start once its header is there (never ahead of the clock)
     const fromHeader = wallStart !== null && wallStart <= now ? Math.round((now - wallStart) / 1000) : seconds
@@ -218,17 +299,18 @@ async function watch($: EngineInterface, tag: string | null = null, handover = f
 // Which run the main band follows (backlog 2026-11-13): an untagged run in progress (tag null) first, else the OLDEST
 // tagged run in progress, else none (undefined). Oldest by start time, which the caller takes from the run's log
 // header: the log's mtime moves with every write, so it would reorder runs as they print.
-export type BandCandidate = { tag: string | null; start: number; running: boolean }
+export type BandCandidate = { provider: Provider; tag: string | null; start: number; running: boolean }
 
-export function chooseBandRun(runs: BandCandidate[]): string | null | undefined {
+export function chooseBandRun(runs: BandCandidate[]): { provider: Provider; tag: string | null } | undefined {
   const live = runs.filter(r => r.running)
-  const untagged = live.find(r => r.tag === null)
-  if (untagged) return null
+  const untagged = live.filter(r => r.tag === null).sort((a, b) => a.start - b.start)
+  if (untagged[0]) return { provider: untagged[0].provider, tag: null }
   const tagged = live.filter(r => r.tag !== null).sort((a, b) => a.start - b.start)
-  return tagged[0]?.tag ?? undefined
+  return tagged[0] ? { provider: tagged[0].provider, tag: tagged[0].tag } : undefined
 }
 
-// The runs of this session as the band sees them: <id>.log (untagged) and <id>-<tag>.log, in progress = header, no footer.
+// The runs of this session as the band sees them: <id>[-<tag>].log (agy) and ds-<id>[-<tag>].log (deepseek),
+// in progress = header, no footer.
 async function scanRuns($: EngineInterface): Promise<BandCandidate[]> {
   const home = (await $.env.get('USERPROFILE')) ?? ''
   const dir = `${home}\\.claude\\tools\\live`
@@ -238,7 +320,7 @@ async function scanRuns($: EngineInterface): Promise<BandCandidate[]> {
   try { entries = await $.fs.list(dir) } catch { entries = [] }
   const runs: BandCandidate[] = []
   for (const f of entries) {
-    if (f.kind !== 'file' || !f.name.endsWith('.log') || !f.name.startsWith(sid) || now - f.mtimeMs > 2 * 3600_000) continue
+    if (f.kind !== 'file' || !parseLogName(f.name, sid) || now - f.mtimeMs > 2 * 3600_000) continue
     let text = ''
     try { text = String(await $.fs.read(`${dir}\\${f.name}`)).replace(/^\ufeff/, '') } catch { continue }
     const c = candidateOf(f.name, sid, text, f.mtimeMs, now)
@@ -250,16 +332,15 @@ async function scanRuns($: EngineInterface): Promise<BandCandidate[]> {
 // A run is dead when its log has been quiet this long (the log gets writes all along).
 const CRASHED_QUIET_MS = 10 * 60_000
 
-// One log file of this session as a band candidate: name <sid>.log = untagged, <sid>-<tag>.log = tagged, anything
-// else (another session's file, even one whose id starts with ours) = undefined. Running = header, no footer, no
-// written within the last 10 minutes. Start = the header's time, else the file's mtime.
+// One log file of this session as a band candidate: <sid>[-<tag>].log (agy) or ds-<sid>[-<tag>].log (deepseek),
+// anything else (another session's file, even one whose id starts with ours) = undefined. Running = header,
+// no footer, written within the last 10 minutes. Start = the header's time, else the file's mtime.
 export function candidateOf(name: string, sid: string, text: string, mtimeMs: number, now: number): BandCandidate | undefined {
-  if (!name.endsWith('.log')) return undefined
-  const tag = name === `${sid}.log` ? null : name.startsWith(`${sid}-`) ? name.slice(sid.length + 1, -4) : undefined
-  if (tag === undefined || tag === '') return undefined
+  const parsed = parseLogName(name, sid)
+  if (!parsed) return undefined
   const log = text.replace(/^\ufeff/, '')
   const running = log.startsWith('=====') && !/\n----- /.test(log) && now - mtimeMs <= CRASHED_QUIET_MS
-  return { tag, start: headerTime(log.split(/\r?\n/)[0]) ?? mtimeMs, running }
+  return { provider: parsed.provider, tag: parsed.tag, start: headerTime(log.split(/\r?\n/)[0]) ?? mtimeMs, running }
 }
 
 async function stop($: EngineInterface, to: Phase): Promise<void> {
@@ -272,17 +353,17 @@ async function stop($: EngineInterface, to: Phase): Promise<void> {
   // instead of leaving only side lines. With none left, the "worked for" line below shows as always.
   const next = chooseBandRun(await scanRuns($))
   if (next !== undefined) {
-    if (next !== bandTag) await startSide($)   // the side poll may have stopped; the run that just ended may chain another
-    return watch($, next, true)
+    if (next.provider !== bandProvider || next.tag !== bandTag) await startSide($)   // the side poll may have stopped; the run that just ended may chain another
+    return watch($, next.provider, next.tag, true)
   }
-  // Several agy_run.py runs chained in one command: nothing calls watch() for the second, so for a minute
+  // Several runs chained in one command: nothing calls watch() for the second, so for a minute
   // after a run ends look for a new header with no footer in the same log, and follow it.
   const finished = (await read($, lines))[0]
   const since = await $.clock.now()
   rearm = $.clock.every(1000, async () => {
     if ((await $.clock.now()) - since > REARM_MS || (await read($, phase)) === 'running') return rearm?.cancel()
     const text = await peek($)
-    if (text.startsWith('=====') && text.split(/\r?\n/)[0] !== finished && !/\n----- /.test(text)) await watch($, bandTag)
+    if (text.startsWith('=====') && text.split(/\r?\n/)[0] !== finished && !/\n----- /.test(text)) await watch($, bandProvider, bandTag)
   })
 }
 
@@ -290,7 +371,7 @@ async function stop($: EngineInterface, to: Phase): Promise<void> {
 async function peek($: EngineInterface): Promise<string> {
   const home = (await $.env.get('USERPROFILE')) ?? ''
   try {
-    return String(await $.fs.read(`${home}\\.claude\\tools\\live\\${await $.session.id()}${bandTag ? `-${bandTag}` : ''}.log`)).replace(/^﻿/, '')
+    return String(await $.fs.read(`${home}\\.claude\\tools\\live\\${logFileName(await $.session.id(), bandProvider, bandTag)}`)).replace(/^﻿/, '')
   } catch {
     return ''
   }
@@ -305,68 +386,75 @@ async function settle($: EngineInterface): Promise<void> {
   else if (/\n----- /.test(text)) await stop($, 'done')
 }
 
-// The main band follows untagged runs, and a tagged run too when it is the only one in progress (2026-11-09: a lone
-// -Tag run showed no big band). Other tagged runs write <session id>-<tag>.log and get a side line.
-function isDelegar(cmd: unknown): boolean {
-  return typeof cmd === 'string' && (cmd.includes('agy_run.py') || cmd.includes('cierre-delegar.ps1'))
-}
-
 export function tagOf(cmd: unknown): string | null {
   if (typeof cmd !== 'string') return null
-  if (cmd.includes('agy_run.py')) return /\s--tag(?:\s+|=)["']?([\w.-]+)/i.exec(cmd)?.[1] ?? null
+  if (cmd.includes('agy_run.py') || cmd.includes('deepseek_run.py')) return /\s--tag(?:\s+|=)["']?([\w.-]+)/i.exec(cmd)?.[1] ?? null
   if (cmd.includes('cierre-delegar.ps1')) return /\s-Tag\s+["']?([\w.-]+)/i.exec(cmd)?.[1] ?? null
   return null
 }
 
-// An actual agy_run.py (or legacy cierre-delegar.ps1) launch (the script followed by its parameters), not a grep or diff that names the file.
+// An actual agy_run.py, deepseek_run.py (or legacy cierre-delegar.ps1) launch (the script followed by its parameters), not a grep or diff that names the file.
 export function isLaunch(cmd: unknown): boolean {
-  return typeof cmd === 'string' && (/agy_run\.py['"]?\s+--/i.test(cmd) || /cierre-delegar\.ps1['"]?\s+-/i.test(cmd))
+  return typeof cmd === 'string' && (/(?:agy|deepseek)_run\.py['"]?\s+--/i.test(cmd) || /cierre-delegar\.ps1['"]?\s+-/i.test(cmd))
+}
+
+export function providerOfCommand(cmd: unknown): Provider | null {
+  if (typeof cmd !== 'string') return null
+  if (/deepseek_run\.py['"]?\s+--/i.test(cmd)) return 'deepseek'
+  if (/agy_run\.py['"]?\s+--/i.test(cmd) || /cierre-delegar\.ps1['"]?\s+-/i.test(cmd)) return 'agy'
+  return null
 }
 
 // One band handler for every way a run starts: untagged -> main band; tagged -> main band if nothing else is running,
-// else side line. Since 2026-11-25 Claude starts runs through the MCP tool mcp__agy__delegate (tools/agy_mcp.py); since
-// 2026-12-04 that call is an MCP task and returns at once, before the run's log exists, so for it (`detached`) the band
-// is not settled on return: the 1 s poll ends it on the log footer, or after 60 s with no header (a blocked run).
-// A call that was denied or refused (tool error) settles at once as before. A shell launch of agy_run.py still works.
-async function onRun($: EngineInterface, tag: string | null, e: unknown, next: (e: any) => Promise<any>, detached = false) {
-  if (tag !== null && ((await read($, phase)) === 'running' || (await read($, side)).length > 0)) {
+// else side line. Since 2026-11-25 Claude starts runs through MCP tools (mcp__agy__delegate / mcp__deepseek__delegate);
+// since 2026-12-04 that call is an MCP task and returns at once, before the run's log exists, so for it (`detached`)
+// the band is not settled on return: the poll ends it on the log footer, or after 60 s with no header (a blocked run).
+// A call that was denied or refused (tool error) settles at once as before. Shell launches still work.
+async function onRun($: EngineInterface, prov: Provider, tag: string | null, e: unknown, next: (e: any) => Promise<any>, detached = false) {
+  const running = (await read($, phase)) === 'running'
+  if (running || (tag !== null && (await read($, side)).length > 0)) {
     await startSide($)
     return next(e)
   }
-  await watch($, tag)
+  await watch($, prov, tag)
   const ran = await next(e)
   if (!detached || ran?.deny !== undefined || ran?.isError === true) await settle($)
   return ran
 }
 
 async function onDelegar($: EngineInterface, e: { command?: unknown }, next: (e: any) => Promise<any>) {
-  if (!isDelegar(e.command) || !isLaunch(e.command)) return next(e)
-  return onRun($, tagOf(e.command), e, next)
+  const prov = providerOfCommand(e.command)
+  if (!prov) return next(e)
+  return onRun($, prov, tagOf(e.command), e, next)
 }
 
-// Side lines: one per tagged run of this session still in progress (header, no footer), polled every second
-// from the first tagged call until none is left. Since 2026-11-07 (parallel runs from one chat).
+// Side lines: one per parallel run of this session still in progress (header, no footer), polled every second
+// from the first parallel call until none is left. Since 2026-11-07 (parallel runs from one chat).
 let sidePoll: { cancel: () => void } | undefined
 let sideSince = 0
 
 async function pollSide($: EngineInterface): Promise<void> {
   const home = (await $.env.get('USERPROFILE')) ?? ''
   const dir = `${home}\\.claude\\tools\\live`
-  const prefix = `${await $.session.id()}-`
+  const sid = await $.session.id()
   const now = await $.clock.now()
+  const bandRunning = (await read($, phase)) === 'running'
   const rows: SideRun[] = []
   let entries: { name: string; kind: string; mtimeMs: number }[] = []
   try { entries = await $.fs.list(dir) } catch { entries = [] }
   for (const f of entries) {
-    if (f.kind !== 'file' || !f.name.startsWith(prefix) || !f.name.endsWith('.log') || now - f.mtimeMs > 2 * 3600_000) continue
-    if (bandTag && f.name === `${prefix}${bandTag}.log`) continue   // the main band already shows this run
+    if (f.kind !== 'file' || now - f.mtimeMs > 2 * 3600_000) continue
+    const parsed = parseLogName(f.name, sid)
+    if (!parsed || parsed.tag === null) continue   // untagged runs never get side rows (as before DeepSeek support)
+    if (bandRunning && parsed.provider === bandProvider && parsed.tag === bandTag) continue   // the main band already shows this run
     let text = ''
     try { text = String(await $.fs.read(`${dir}\\${f.name}`)).replace(/^﻿/, '') } catch { continue }
     if (!text.startsWith('=====') || /\n----- /.test(text)) continue
     const all = text.split(/\r?\n/)
     const started = headerTime(all[0])
     rows.push({
-      tag: f.name.slice(prefix.length, -4),
+      provider: parsed.provider,
+      tag: parsed.tag ?? '',
       secs: started === null ? 0 : Math.max(0, Math.round((now - started) / 1000)),
       step: activity(all, currentMode(all)),
       tokens: liveTokens(all),
@@ -415,20 +503,21 @@ function currentMode(all: string[]): Mode {
 }
 
 // A log line "[tool] read_file C:\a\b.pdf" as Claude would word it: "Reading b.pdf". Lucas, 2026-11-05: wants to see
-// what agy is doing during long runs; agy's stream has no thinking text, so tools are all there is to show.
-function describe(line: string): string {
+// what the delegated agent is doing during long runs; supports both agy and Claude Code (DeepSeek) tool names.
+export function describe(line: string): string {
   const m = /^\[tool\] (\S+)\s*(.*)$/.exec(line)
   if (!m) return line
   const tool = m[1] ?? ''
   const arg = m[2] ?? ''
   const file = arg.replace(/^"|"$/g, '').split(/[\\/]/).pop() ?? arg
-  if (tool === 'read_file') return `Reading ${file}`
-  if (tool === 'write_file' || tool.startsWith('edit') || tool.startsWith('replace')) return `Editing ${file}`
-  if (tool === 'run_command') return `Running ${arg}`
-  if (tool === 'search_web') return `Searching the web: ${arg}`
-  if (tool.includes('grep') || tool.includes('search')) return `Searching ${arg}`
-  if (tool.includes('list')) return `Listing ${file}`
-  if (tool === 'invoke_subagent') return `Starting subagent ${arg}`
+  if (tool === 'read_file' || tool === 'Read') return `Reading ${file}`.trim()
+  if (tool === 'write_file' || tool.startsWith('edit') || tool.startsWith('replace') || tool === 'Edit' || tool === 'Write' || tool === 'NotebookEdit') return `Editing ${file}`.trim()
+  if (tool === 'run_command' || tool === 'Bash' || tool === 'PowerShell') return `Running ${arg}`.trim()
+  if (tool === 'search_web') return `Searching the web: ${arg}`.trim()
+  if (tool === 'WebFetch') return `Fetching ${arg}`.trim()
+  if (tool === 'Glob' || tool === 'Grep' || tool.includes('grep') || tool.includes('search')) return `Searching ${arg}`.trim()
+  if (tool.includes('list')) return `Listing ${file}`.trim()
+  if (tool === 'invoke_subagent' || tool === 'Task' || tool === 'Agent') return `Starting subagent ${arg}`.trim()
   return `${tool} ${arg}`.trim()
 }
 
@@ -511,6 +600,7 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'agy', description: 'Show the full log of the last agy delegation' })
+    await $.command.register({ name: 'deepseek', description: 'Show the full log of the last DeepSeek delegation' })
     // Timers don't survive a reload or restart; a run left "running" would count forever.
     if ((await read($, phase)) === 'running') await update($, phase, () => 'idle' as Phase)
     // Same for tagged side lines: $.state keeps them, but the poll that clears them died with the old module.
@@ -519,9 +609,15 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'agy' }, async $ => {
-    await load($)
-    await $.ui.open({ id: PANE, title: TITLE })
+    await loadPane($, 'agy')
+    await $.ui.open({ id: PANE, title: PROVIDERS.agy.paneTitle })
     return { text: 'agy pane opened.' }
+  })
+
+  on('command.run', { command: 'deepseek' }, async $ => {
+    await loadPane($, 'deepseek')
+    await $.ui.open({ id: PANE, title: PROVIDERS.deepseek.paneTitle })
+    return { text: 'deepseek pane opened.' }
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -536,8 +632,13 @@ export const register: Register = on => {
   // No { tool } matcher: with one, the hook never fired for this MCP tool (live check 2026-11-25), so match by name here.
   on('tool.call', async ($, e, next) => {
     const call = e as { tool?: unknown; tag?: unknown }
-    if (typeof call.tool !== 'string' || !/^mcp__agy__delegate$/.test(call.tool)) return next(e)
-    return onRun($, typeof call.tag === 'string' && call.tag !== '' ? call.tag : null, e, next, true)
+    if (typeof call.tool !== 'string') return next(e)
+    const prov: Provider | null =
+      call.tool === 'mcp__agy__delegate' ? 'agy'
+      : call.tool === 'mcp__deepseek__delegate' ? 'deepseek'
+      : null
+    if (!prov) return next(e)
+    return onRun($, prov, typeof call.tag === 'string' && call.tag !== '' ? call.tag : null, e, next, true)
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -546,25 +647,29 @@ export const register: Register = on => {
     if (e.props.hasSurvey || (now === 'idle' && sideRuns.length === 0)) return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
-    // Tagged parallel runs: one dim row each, under the main band (or alone when no untagged run is shown), laid out
+    // Parallel runs: one dim row each, under the main band (or alone when no untagged run is shown), laid out
     // like Claude's own agent rows under the prompt («( ) Explore  Read six vault notes ⋯ 4s · ↓ 54.5k tokens», window
     // capture of 2.1.322, 2026-11-12; `( )` is Claude's `figures.circle` in this terminal): glyph, name, what it is
-    // doing, and time and tokens against the right edge. Dim blue, which reads as grey, like Claude's own rows.
-    const sideTree = sideRuns.map(r => (
-      <Box key={r.tag} flexDirection="row" width={e.props.bodyColumns}>
-        <Box flexGrow={1} flexShrink={1}>
-          <Text color={BLUE} dimColor wrap="truncate-end">( ) agy {r.tag}{r.step ? `  ${r.step}` : ''}</Text>
+    // doing, and time and tokens against the right edge.
+    const sideTree = sideRuns.map(r => {
+      const p = PROVIDERS[r.provider]
+      return (
+        <Box key={`${r.provider}:${r.tag}`} flexDirection="row" width={e.props.bodyColumns}>
+          <Box flexGrow={1} flexShrink={1}>
+            <Text color={p.base} dimColor wrap="truncate-end">( ) {p.rowLabel}{r.tag ? ` ${r.tag}` : ''}{r.step ? `  ${r.step}` : ''}</Text>
+          </Box>
+          <Box flexShrink={0} marginLeft={2}>
+            <Text dimColor>{duration(r.secs)}{r.tokens > 0 ? ` · ↓ ${tokens(r.tokens)} tokens` : ''}</Text>
+          </Box>
         </Box>
-        <Box flexShrink={0} marginLeft={2}>
-          <Text dimColor>{duration(r.secs)}{r.tokens > 0 ? ` · ↓ ${tokens(r.tokens)} tokens` : ''}</Text>
-        </Box>
-      </Box>
-    ))
+      )
+    })
     const withSide = (main: any) => sideTree.length === 0 ? main : <Box flexDirection="column">{main}{sideTree}</Box>
     if (now === 'idle') return <Box flexDirection="column" marginTop={1}>{sideTree}</Box>
 
     const all = await read($, lines)
     const secs = await read($, elapsed)
+    const pal = PROVIDERS[await read($, provider)]
 
     if (now === 'done') {
       const footer = all.find(l => l.startsWith('-----')) ?? ''
@@ -572,11 +677,11 @@ export const register: Register = on => {
       // Like Claude's dim "✻ Crunched for 1m 12s" line (past verb from its list); red only when something needs a look.
       return withSide(ok ? (
         <Box marginTop={1}>
-          <Text color={BLUE} dimColor>✻ {pastVerb} for {duration(secs)}</Text>
+          <Text color={pal.base} dimColor>✻ {pastVerb} for {duration(secs)}</Text>
         </Box>
       ) : (
         <Box marginTop={1}>
-          <Text color="#EA4335">✘ Antigravity needs a look </Text>
+          <Text color={ERROR}>✘ {pal.errorName} needs a look </Text>
           <Text dimColor>({footer.replace(/^-+\s*/, '')})</Text>
         </Box>
       ))
@@ -593,7 +698,7 @@ export const register: Register = on => {
     // Long thinking (Fe): 10 s into a thinking burst the whole message blends toward warning; > 0.5 = warning.
     const stalled = stalledEased > 0
     const tint = stalledEased > 0 ? { to: RED, full: ERROR, x: stalledEased } : thinkingEased > 0 ? { to: WARNING, full: WARNING, x: thinkingEased } : null
-    const tinted = tint ? (tint.x > 0.5 ? tint.full : mix(BLUE, tint.to, q8(tint.x))) : null
+    const tinted = tint ? (tint.x > 0.5 ? tint.full : mix(pal.base, tint.to, q8(tint.x))) : null
     const bold = thinkingEased >= 0.5
 
     const message = `${verb}…`
@@ -601,10 +706,10 @@ export const register: Register = on => {
     if (tinted) label = <Text color={tinted}>{message}</Text>
     else if (mode === 'tool') {
       // Tool running: no sweep, the whole message pulses (zn), period 2 s, quantised to 1/8.
-      label = <Text color={mix(BLUE, LIGHT, q8((Math.sin((t / 1000) * Math.PI) + 1) / 2))}>{message}</Text>
+      label = <Text color={mix(pal.base, pal.light, q8((Math.sin((t / 1000) * Math.PI) + 1) / 2))}>{message}</Text>
     } else {
       const at = glimmerAt(mode, t, message.length, stalled)
-      label = [...message].map((ch, i) => <Text color={Math.abs(i - at) <= 1 ? LIGHT : BLUE}>{ch}</Text>)
+      label = [...message].map((ch, i) => <Text color={Math.abs(i - at) <= 1 ? pal.light : pal.base}>{ch}</Text>)
     }
 
     // Status (Ue): running tool for (window ≥ 2 s) > ran tool for > thinking ladder > thought for.
@@ -639,7 +744,7 @@ export const register: Register = on => {
     return withSide(
       <Box flexDirection="column" marginTop={1}>
         <Text>
-          <Text color={tinted ?? BLUE} bold={bold}>{glyphAt(t)} </Text>
+          <Text color={tinted ?? pal.base} bold={bold}>{glyphAt(t)} </Text>
           {label}
           {suffix}
         </Text>
@@ -650,7 +755,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const all = await read($, lines)
+    const all = await read($, paneLines)
     const room = Math.max(1, (e.viewport?.rows ?? 24) - 3)
     const shown = all.filter(l => l.trim() !== '' && !l.startsWith('[usage]')).slice(-room)
 
@@ -660,7 +765,7 @@ export const register: Register = on => {
         {shown.map(l =>
           l.startsWith('=====') ? <Text bold>{l}</Text>
           : l.startsWith('[tool]') ? <Text color="cyan" wrap="truncate-end">{l}</Text>
-          : l.startsWith('-----') ? <Text color={l.includes('SUCCESS') ? 'green' : 'red'}>{l}</Text>
+          : l.startsWith('-----') ? <Text color={footerOk(l) ? 'green' : 'red'}>{l}</Text>
           : <Text>{l}</Text>,
         )}
       </Box>

@@ -46,7 +46,8 @@ export const PROVIDERS: Record<Provider, ProviderConfig> = {
 // Behaviour copied from Claude's spinner: constants and formulas read from the bundled JS of claude.exe
 // (first read 2026-11-05; re-read against 2.1.322 on 2026-11-12, see ../SPEC.md). Only the colour differs
 // per provider (see PROVIDERS above), so the band can't be confused with Claude's orange spinner right above it.
-const GLYPHS = ['·', '✢', '*', '✶', '✻', '✽']   // non-Ghostty frames
+const SPARKLE = ['·', '✧', '✦']                      // agy's own glyph: Gemini's sparkle twinkling (Lucas, 2026-12-06)
+const BUBBLES = ['·', '∘', '○', '◯']                // DeepSeek's own glyph: a bubble swelling and shrinking (Lucas, 2026-12-06)
 const GLYPH_PERIOD = 2000   // Hn: one smooth there-and-back through the frames every 2 s
 const SWEEP_PAD = 10        // me
 const SWEEP_FAST = 50       // ms per char while requesting
@@ -517,6 +518,11 @@ export function describe(line: string): string {
   if (tool === 'WebFetch') return `Fetching ${arg}`.trim()
   if (tool === 'Glob' || tool === 'Grep' || tool.includes('grep') || tool.includes('search')) return `Searching ${arg}`.trim()
   if (tool.includes('list')) return `Listing ${file}`.trim()
+  // agy's own housekeeping tools, as seen in 189 saved live logs (2026-12-06)
+  if (tool === 'call_mcp_tool') return `Using ${arg}`.trim()
+  if (tool === 'manage_task') return 'Checking background tasks'
+  if (tool === 'schedule') return `Waiting: ${arg}`.trim()
+  if (tool === 'manage_subagents') return 'Managing subagents'
   if (tool === 'invoke_subagent' || tool === 'Task' || tool === 'Agent') return `Starting subagent ${arg}`.trim()
   return `${tool} ${arg}`.trim()
 }
@@ -567,9 +573,9 @@ function glimmerAt(m: Mode, t: number, length: number, stalled: boolean): number
 }
 
 // Claude's glyph: index = round((1 - cos(2πt/2000)) / 2 * (frames - 1)), a smooth there-and-back every 2 s.
-function glyphAt(t: number): string {
+function glyphAt(t: number, frames: string[]): string {
   const f = (1 - Math.cos((2 * Math.PI * t) / GLYPH_PERIOD)) / 2
-  return GLYPHS[Math.round(f * (GLYPHS.length - 1))] ?? '·'
+  return frames[Math.round(f * (frames.length - 1))] ?? '·'
 }
 
 // Tokens of finished steps, plus ~4 chars per token of answer text written since then.
@@ -743,12 +749,13 @@ export const register: Register = on => {
     )
     return withSide(
       <Box flexDirection="column" marginTop={1}>
-        <Text>
-          <Text color={tinted ?? pal.base} bold={bold}>{glyphAt(t)} </Text>
+        {/* One row (Lucas, 2026-12-06): the current step goes at the end after ' » ', cut first when narrow */}
+        <Text wrap="truncate-end">
+          <Text color={tinted ?? pal.base} bold={bold}>{glyphAt(t, pal === PROVIDERS.deepseek ? BUBBLES : SPARKLE)} </Text>
           {label}
           {suffix}
+          {step && <Text dimColor> » {step}</Text>}
         </Text>
-        {step && <Text dimColor wrap="truncate-end">  ⎿  {step}</Text>}
       </Box>
     )
   })

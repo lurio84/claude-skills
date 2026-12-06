@@ -143,3 +143,6 @@ The backlog item from 2026-11-13: when the band's run ends, the band now passes 
 - **Tool labels & footer:** `describe()` handles Claude Code tool names (`Read`, `Edit`, `Write`, `NotebookEdit`, `Bash`, `PowerShell`, `Glob`, `Grep`, `WebFetch`, `Task`/`Agent`) while keeping agy's mappings unchanged; `footerOk` matches `success` case-insensitively.
 - **Palette & labels:** per-provider config lives in `PROVIDERS` in `hooks/register.tsx` (`agy`: `#4285F4` / `#A8C7FA`, row `agy`, error `Antigravity needs a look`; `deepseek`: `#2DD4BF` / `#99F6E4`, row `deepseek`, error `DeepSeek needs a look`). Change the DeepSeek colour in `PROVIDERS.deepseek`.
 - **Pane commands:** `/deepseek` ("Show the full log of the last DeepSeek delegation") opens the same `agy-live` pane with the latest `ds-<sid>*.log` of this session; `/agy` stays agy-only (`pickProviderLog`, backed by `paneLines`).
+
+- **Own glyphs (Lucas, 2026-12-06):** the band no longer uses Claude's flower frames. agy twinkles Gemini's sparkle `· ✧ ✦` (blue) and DeepSeek swells a bubble `· ∘ ○ ◯` (teal), same 2 s cosine ping-pong (`SPARKLE`/`BUBBLES` in `hooks/register.tsx`).
+- **One row (Lucas, 2026-12-06):** the band is a single line; the current step goes at the end after ` » ` (picked live over → · ⎿ │ — ⟶), and is cut first when narrow.

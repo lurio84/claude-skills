@@ -2,7 +2,7 @@ export type LogLine = string
 export type Phase = 'idle' | 'running' | 'done'
 export type Provider = 'agy' | 'deepseek'
 /** A parallel delegation run in progress, shown as one dim row under the band, laid out like Claude's agent rows. */
-export type SideRun = { provider: Provider; tag: string; secs: number; step: string | null; tokens: number }
+export type SideRun = { provider: Provider; tag: string; secs: number; step: string | null; tokens: number; start: number; mode: 'requesting' | 'thinking' | 'responding' | 'tool'; verb: string }
 
 declare module 'claude-code' {
   interface PluginState {

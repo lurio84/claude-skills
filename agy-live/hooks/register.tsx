@@ -46,8 +46,7 @@ export const PROVIDERS: Record<Provider, ProviderConfig> = {
 // Behaviour copied from Claude's spinner: constants and formulas read from the bundled JS of claude.exe
 // (first read 2026-11-05; re-read against 2.1.322 on 2026-11-12, see ../SPEC.md). Only the colour differs
 // per provider (see PROVIDERS above), so the band can't be confused with Claude's orange spinner right above it.
-const SPARKLE = ['·', '✧', '✦']                      // agy's own glyph: Gemini's sparkle twinkling (Lucas, 2026-12-06)
-const BUBBLES = ['·', '∘', '○', '◯']                // DeepSeek's own glyph: a bubble swelling and shrinking (Lucas, 2026-12-06)
+const STAR = ['·', '✢', '*', '✶', '✻', '✽']        // Claude's own spinner glyph for every provider, only the colour differs (Lucas, 2026-12-06)
 const GLYPH_PERIOD = 2000   // Hn: one smooth there-and-back through the frames every 2 s
 const SWEEP_PAD = 10        // me
 const SWEEP_FAST = 50       // ms per char while requesting
@@ -432,7 +431,9 @@ async function onDelegar($: EngineInterface, e: { command?: unknown }, next: (e:
 // Side lines: one per parallel run of this session still in progress (header, no footer), polled every second
 // from the first parallel call until none is left. Since 2026-11-07 (parallel runs from one chat).
 let sidePoll: { cancel: () => void } | undefined
+let sideSpin: { cancel: () => void } | undefined
 let sideSince = 0
+const sideVerbs = new Map<string, string>()   // one verb per side run, kept for its whole life like the main band's
 
 async function pollSide($: EngineInterface): Promise<void> {
   const home = (await $.env.get('USERPROFILE')) ?? ''
@@ -453,7 +454,12 @@ async function pollSide($: EngineInterface): Promise<void> {
     if (!text.startsWith('=====') || /\n----- /.test(text)) continue
     const all = text.split(/\r?\n/)
     const started = headerTime(all[0])
+    const key = `${parsed.provider}:${parsed.tag}:${all[0]}`
+    if (!sideVerbs.has(key)) sideVerbs.set(key, VERBS[Math.floor(Math.random() * VERBS.length)] ?? 'Working')
     rows.push({
+      start: started ?? now,
+      mode: currentMode(all),
+      verb: sideVerbs.get(key)!,
       provider: parsed.provider,
       tag: parsed.tag ?? '',
       secs: started === null ? 0 : Math.max(0, Math.round((now - started) / 1000)),
@@ -463,12 +469,14 @@ async function pollSide($: EngineInterface): Promise<void> {
   }
   await update($, side, () => rows)
   // Stop once nothing is running, but give a just-launched run 20 s to write its header.
-  if (rows.length === 0 && now - sideSince > 20_000) { sidePoll?.cancel(); sidePoll = undefined }
+  if (rows.length === 0 && now - sideSince > 20_000) { sidePoll?.cancel(); sidePoll = undefined; sideSpin?.cancel(); sideSpin = undefined; sideVerbs.clear() }
 }
 
 async function startSide($: EngineInterface): Promise<void> {
   sideSince = await $.clock.now()
   if (!sidePoll) sidePoll = $.clock.every(1000, () => pollSide($))
+  // Side rows animate like the main band (Lucas, 2026-12-06): their own 50 ms frame tick, also when no main band runs.
+  if (!sideSpin) sideSpin = $.clock.every(TICK_MS, () => update($, frame, n => (n + 1) % 100000))
 }
 
 // Linear blend of two #RRGGBB colours, t in [0, 1].
@@ -513,7 +521,7 @@ export function describe(line: string): string {
   const file = arg.replace(/^"|"$/g, '').split(/[\\/]/).pop() ?? arg
   if (tool === 'read_file' || tool === 'Read') return `Reading ${file}`.trim()
   if (tool === 'write_file' || tool.startsWith('edit') || tool.startsWith('replace') || tool === 'Edit' || tool === 'Write' || tool === 'NotebookEdit') return `Editing ${file}`.trim()
-  if (tool === 'run_command' || tool === 'Bash' || tool === 'PowerShell') return `Running ${arg}`.trim()
+  if (tool === 'run_command' || tool === 'Bash' || tool === 'PowerShell') return `Running ${stripCd(arg)}`.trim()
   if (tool === 'search_web') return `Searching the web: ${arg}`.trim()
   if (tool === 'WebFetch') return `Fetching ${arg}`.trim()
   if (tool === 'Glob' || tool === 'Grep' || tool.includes('grep') || tool.includes('search')) return `Searching ${arg}`.trim()
@@ -525,6 +533,11 @@ export function describe(line: string): string {
   if (tool === 'manage_subagents') return 'Managing subagents'
   if (tool === 'invoke_subagent' || tool === 'Task' || tool === 'Agent') return `Starting subagent ${arg}`.trim()
   return `${tool} ${arg}`.trim()
+}
+
+// A leading `cd <dir> &&` / `cd <dir>;` only says where the command runs (DeepSeek's worktree, every time): drop it.
+export function stripCd(cmd: string): string {
+  return cmd.replace(/^\s*cd\s+(?:\/d\s+)?(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/i, '')
 }
 
 // What Gemini is saying between tools ("Now I'll check the transcript…"), shown instead of a generic line. agy 1.5.3
@@ -599,6 +612,8 @@ export const register: Register = on => {
     rearm?.cancel()
     sidePoll?.cancel()
     sidePoll = undefined
+    sideSpin?.cancel()
+    sideSpin = undefined
     await update($, phase, () => 'idle' as Phase)
     await update($, side, () => [])
     return next(e)
@@ -657,7 +672,37 @@ export const register: Register = on => {
     // like Claude's own agent rows under the prompt («( ) Explore  Read six vault notes ⋯ 4s · ↓ 54.5k tokens», window
     // capture of 2.1.322, 2026-11-12; `( )` is Claude's `figures.circle` in this terminal): glyph, name, what it is
     // doing, and time and tokens against the right edge.
-    const sideTree = sideRuns.map(r => {
+    // Parallel runs (Lucas, 2026-12-06): every row in the main band's format: animated star in the provider's
+    // colour, verb with glimmer (pulse while a tool runs), dim "(time · ↓ tokens · thinking)" and » the current step.
+    // No stall/long-thinking tint here: that needs per-run eased state only the main band keeps.
+    if (sideRuns.length > 0) await read($, frame)   // subscribes the rows to the 50 ms tick
+    const sideNow = await $.clock.now()
+    // Grouping (Lucas, 2026-12-06): one full band per provider; its other parallel runs stay as dim rows under it.
+    // The main band's provider has its band already; another provider's first run gets a full row here.
+    const mainProv: Provider | null = now === 'idle' ? null : await read($, provider)
+    const full = (r: SideRun) => {
+      const p = PROVIDERS[r.provider]
+      const st = sideNow - r.start
+      const message = `${r.verb}…`
+      const label = r.mode === 'tool'
+        ? <Text color={mix(p.base, p.light, q8((Math.sin((st / 1000) * Math.PI) + 1) / 2))}>{message}</Text>
+        : (() => { const at = glimmerAt(r.mode, st, message.length, false); return [...message].map((ch, i) => <Text color={Math.abs(i - at) <= 1 ? p.light : p.base}>{ch}</Text>) })()
+      const secs = Math.max(r.secs, Math.round(st / 1000))
+      const parts = [duration(secs), ...(r.tokens > 0 ? [`${r.mode === 'requesting' ? '↑' : '↓'} ${tokens(r.tokens)} tokens`] : []), ...(r.mode === 'thinking' ? ['thinking'] : [])]
+      return (
+        <Box key={`${r.provider}:${r.tag}`} marginTop={1}>
+          <Text wrap="truncate-end">
+            <Text color={p.base}>{glyphAt(st, STAR)} </Text>
+            {label}
+            <Text dimColor> ({parts.join(' · ')})</Text>
+            {r.step && <Text dimColor> » {r.step}</Text>}
+          </Text>
+        </Box>
+      )
+    }
+    // Grouped extra run in Claude's own agent-row layout («( ) Explore  Read six vault notes ⋯ 4s · ↓ 54.5k tokens»,
+    // 2.1.322, 2026-11-12); Lucas tried ⎿ on 2026-12-06 and went back to this.
+    const dim = (r: SideRun) => {
       const p = PROVIDERS[r.provider]
       return (
         <Box key={`${r.provider}:${r.tag}`} flexDirection="row" width={e.props.bodyColumns}>
@@ -669,9 +714,15 @@ export const register: Register = on => {
           </Box>
         </Box>
       )
+    }
+    const order = (Object.keys(PROVIDERS) as Provider[]).sort((a, b) => (a === mainProv ? -1 : b === mainProv ? 1 : 0))
+    const sideTree = order.flatMap(prov => {
+      const runs = sideRuns.filter(r => r.provider === prov)
+      if (runs.length === 0) return []
+      return prov === mainProv ? runs.map(dim) : [full(runs[0]!), ...runs.slice(1).map(dim)]
     })
     const withSide = (main: any) => sideTree.length === 0 ? main : <Box flexDirection="column">{main}{sideTree}</Box>
-    if (now === 'idle') return <Box flexDirection="column" marginTop={1}>{sideTree}</Box>
+    if (now === 'idle') return <Box flexDirection="column">{sideTree}</Box>
 
     const all = await read($, lines)
     const secs = await read($, elapsed)
@@ -735,9 +786,11 @@ export const register: Register = on => {
     // Suffix like Claude's: elapsed (once tokens > 0, > 16 s, or a status shows) · arrow + tokens (only when > 0;
     // ↑ while requesting) · status. All inside dim parentheses.
     const showTimer = shown > 0 || nowMs - runStart > SHOW_TIMER_MS || status !== null
+    const timerText = showTimer ? duration(secs) : null
+    const tokenText = shown > 0 ? `${mode === 'requesting' ? '↑' : '↓'} ${tokens(shown)} tokens` : null
     const parts = [
-      ...(showTimer ? [<Text dimColor>{duration(secs)}</Text>] : []),
-      ...(shown > 0 ? [<Text dimColor>{mode === 'requesting' ? '↑' : '↓'} {tokens(shown)} tokens</Text>] : []),
+      ...(timerText ? [<Text dimColor>{timerText}</Text>] : []),
+      ...(tokenText ? [<Text dimColor>{tokenText}</Text>] : []),
       ...(status ? [mode === 'thinking' ? <Text color={thinkingColor}>{status}</Text> : <Text dimColor>{status}</Text>] : []),
     ]
     const suffix = parts.length === 0 ? null : (
@@ -751,7 +804,7 @@ export const register: Register = on => {
       <Box flexDirection="column" marginTop={1}>
         {/* One row (Lucas, 2026-12-06): the current step goes at the end after ' » ', cut first when narrow */}
         <Text wrap="truncate-end">
-          <Text color={tinted ?? pal.base} bold={bold}>{glyphAt(t, pal === PROVIDERS.deepseek ? BUBBLES : SPARKLE)} </Text>
+          <Text color={tinted ?? pal.base} bold={bold}>{glyphAt(t, STAR)} </Text>
           {label}
           {suffix}
           {step && <Text dimColor> » {step}</Text>}

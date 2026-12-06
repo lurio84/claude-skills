@@ -58,9 +58,9 @@ const clock = (ms: number) => {
 }
 
 const MAX_READ = 4 * 1024 * 1024 // `$.fs.read` rejects a bigger file, and takes no offset to read its end
-// Claude Code's spinner glyphs and their 2 s there-and-back cycle (read from claude.exe 2.1.322, 2026-11-12)
-const GLYPHS = ['·', '✢', '*', '✶', '✻', '✽']
-const glyph = (now: number) => GLYPHS[Math.round(((1 - Math.cos((2 * Math.PI * now) / 2000)) / 2) * (GLYPHS.length - 1))] ?? '·'
+// The braille "dots" spinner of npm/ora (cli-spinners), one frame per 100 ms redraw (Lucas, 2026-12-06: dots, not Claude's star)
+const GLYPHS = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
+const glyph = (now: number) => GLYPHS[Math.floor(now / 100) % GLYPHS.length] ?? '⠋'
 
 /** Progress drawn now: the last parsed value moved on at its average rate, never past the next reported step. */
 function smooth(t: Task, now: number) {

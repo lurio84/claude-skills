@@ -144,5 +144,10 @@ The backlog item from 2026-11-13: when the band's run ends, the band now passes 
 - **Palette & labels:** per-provider config lives in `PROVIDERS` in `hooks/register.tsx` (`agy`: `#4285F4` / `#A8C7FA`, row `agy`, error `Antigravity needs a look`; `deepseek`: `#2DD4BF` / `#99F6E4`, row `deepseek`, error `DeepSeek needs a look`). Change the DeepSeek colour in `PROVIDERS.deepseek`.
 - **Pane commands:** `/deepseek` ("Show the full log of the last DeepSeek delegation") opens the same `agy-live` pane with the latest `ds-<sid>*.log` of this session; `/agy` stays agy-only (`pickProviderLog`, backed by `paneLines`).
 
-- **Own glyphs (Lucas, 2026-12-06):** the band no longer uses Claude's flower frames. agy twinkles Gemini's sparkle `· ✧ ✦` (blue) and DeepSeek swells a bubble `· ∘ ○ ◯` (teal), same 2 s cosine ping-pong (`SPARKLE`/`BUBBLES` in `hooks/register.tsx`).
+- **Glyph (Lucas, 2026-12-06, reverted same day):** every provider uses Claude's star frames `· ✢ * ✶ ✻ ✽` (`STAR` in `hooks/register.tsx`), only the colour differs (agy blue, DeepSeek teal); the short-lived sparkle/bubble glyphs are gone.
 - **One row (Lucas, 2026-12-06):** the band is a single line; the current step goes at the end after ` » ` (picked live over → · ⎿ │ — ⟶), and is cut first when narrow.
+
+## 2026-12-06 — one full band per provider, extras grouped dim; `cd` prefix dropped
+- **Lucas (after trying every row in the full format, then aligned columns, and liking neither):** extra runs of the same provider go back to the dim `( ) <provider> <tag>  step … time · tokens` rows under its band (a `⎿` connector was tried the same day and dropped), "más disimulados, como un grupo". A run of another provider gets its own full band (star, verb with glimmer/pulse, `(time · tokens · thinking)`, `» step`; no tag, no padding), its own extras dim under it. Not copied to those extra full rows: the stall/long-thinking tint (per-run eased state only the main band keeps).
+- A 50 ms `sideSpin` tick animates the extra full rows, also with no main band; verbs are picked once per run (`sideVerbs`).
+- **`stripCd` in `describe`:** a leading `cd <dir> &&` / `cd <dir>;` is dropped from `Running …` steps (DeepSeek prefixes every command with its worktree `cd`; generic for agy too).

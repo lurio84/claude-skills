@@ -38,7 +38,7 @@ Run `python -I ~/.claude/tools/refcheck.py --vault --changed`. It checks the vau
 Then one judgment pass on those notes only: if a note literally mentions the exact title of another existing vault note, wrap it in `[[]]` (body only, never frontmatter or code blocks). Nothing to fix → one line, move on.
 
 ### 4b. Re-read pass
-The advisor is off for good (2026-11-25, memory `project_advisor_off_trial`), so do this pass yourself.
+Do this pass yourself. If an advisor tool is present, use it as its own default guidance says (memory `feedback_autonomia_advisor`).
 - **Opus review, only when it applies:** the session shipped code, a deploy, a publish, text sent to an external system (form, email, platform post), a financial action or verdict, and nothing has reviewed it yet. In that case run an `opus` subagent review of the diff, the verdict or the sent text first, and triage its findings. Otherwise no subagent.
 - **Re-read scope:** only the files that hold rules or state, i.e. memory files, `MEMORY.md`, hubs and state sections, skills, `CLAUDE.md`/`AGENTS.md`, hooks and settings. Take them from your own Edit/Write calls and shell edits this session, not only from `git status`, because a sync earlier in the session already committed some of them. Add the hub of every topic whose state changed this session, even if you didn't edit that hub. Plain content notes (study material, research write-ups) skip the state-section check, but the **Claims** bullet below still applies to them.
 - Re-read the files from disk; don't rely on what you remember writing.

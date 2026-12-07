@@ -1,6 +1,6 @@
 ---
 name: delegar
-description: Delegate work to Antigravity CLI (agy) via mcp__agy__delegate to share load off Claude's quota. Use proactively for whole or partial tasks, or when asked ("delega", "pásaselo a agy/Gemini").
+description: Delegate work to Antigravity CLI (agy) via mcp__agy__delegate to share load off Claude's quota. Use once Lucas has picked agy as the family for a delegation (ask him first via AskUserQuestion), or when asked ("delega", "pásaselo a agy/Gemini").
 ---
 
 # Delegar (agy)
@@ -8,7 +8,7 @@ description: Delegate work to Antigravity CLI (agy) via mcp__agy__delegate to sh
 `mcp__agy__delegate` (`~/.claude/tools/agy_mcp.py`, user scope) runs `~/.claude/tools/agy_run.py` and returns agy's answer plus a footer. Works on any PC where `agy` is installed and signed in (`tools/agy-install.ps1`). Evidence: vault `Agy-Delegation-Log`; setup details: memory `project_agy_delegacion`.
 
 ## When
-- **Delegate almost everything** (whole or partial tasks) to spread load off Claude's quota with equally good results: reading/summarizing, inventories, searches, first-pass or deep reviews, judgment/synthesis, builds with self-checks, code repos (via `write` worktrees), vault edits (`vault`), and `~/.claude` config/memory (worktree, tracked files only — `.credentials.json`, `settings.local.json`, `history.jsonl`, `projects/*/` transcripts, and `.claude-tfg` stay out).
+- **Delegate almost everything** (whole or partial tasks; the family — agy, Claude or DeepSeek — is asked to Lucas first, per `feedback_subagentes_cuando_delegar`) to spread load off Claude's quota with equally good results: reading/summarizing, inventories, searches, first-pass or deep reviews, judgment/synthesis, builds with self-checks, code repos (via `write` worktrees), vault edits (`vault`), and `~/.claude` config/memory (worktree, tracked files only — `.credentials.json`, `settings.local.json`, `history.jsonl`, `projects/*/` transcripts, and `.claude-tfg` stay out).
 - **Keep in the main chat:** outward actions (sending, publishing, pushing) and final judgment/verification. **Keep out of agy:** `~/.ssh` (blocked, exit 2 — don't work around it, ask Lucas).
 - **Visual design with taste:** delegate to agy only from a precise art-direction brief.
 - Let agy do the work itself (PDF natively, `.docx` via `python-docx`). Claude writes the prompt and picks the scope; don't add restrictions "just in case".
@@ -33,7 +33,7 @@ Call `mcp__agy__delegate` with `prompt`, `dir`, `tag` (short, unique among this 
   - **Cheap sweeps in the 20–40 % band:** `gemini-4-hydrogen-medium`, only when the quota-warning footer says so.
   - **Verification:** `claude-opus-5-5-medium` in agy when the `3p` bucket has room (separate small bucket; one ~350k-token run empties the 5h bucket, so keep runs small; on «quota reached» after reset, retry once then drop). Which reviewer for which builder: memory `feedback_autonomia_advisor` (builder→reviewer table).
   - **Quota-warning footer** (indicative bands on real reset time from `/usage`, since Google sometimes resets mid-period): ≤24 h to reset → no warning; weekly >40 % → silent; weekly ≤40 % → use Hydrogen Medium for sweeps; weekly <20 % or 5h <15 % → send heavy runs to Claude subagents instead, announced in one line; ask Lucas only if Claude's quota is known to be tight (he said so or a limit warning appeared); never ask just to check it.
-  - **Pool choice (agy vs Claude subagents) and subagent models:** one rule in memory `feedback_subagentes_cuando_delegar` (Lucas, 2026-11-29). agy errors or stalls → retry once, then switch.
+  - **Pool choice (agy vs Claude subagents) and subagent models:** Lucas picks the family (asked via AskUserQuestion, with a recommendation), rule in memory `feedback_subagentes_cuando_delegar` (2026-12-07). agy errors or stalls → retry once, then switch.
   - **Third pool, DeepSeek (since 2026-12-04):** `mcp__deepseek__delegate` (read/write, MCP task, same worktree + `mcp__deepseek__apply_worktree` flow) for code in `~/source/repos` or `%TEMP%/deepseek-scratch` when agy is low/out or for extra parallel capacity. Prepaid DeepSeek balance, never Claude quota; no vault mode and never vault/personal data (servers in China). Detail: memory `project_deepseek_delegacion`.
   - Claude orchestrates every run on one level: no Gemini-led subagents, and Claude subagents never call agy; the main chat does.
 - `dir` = narrowest folder (or a filtered scratchpad if it mixes disallowed files).

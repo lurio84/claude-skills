@@ -92,6 +92,7 @@ Recipes that worked against the real sources in Claude in Chrome (2026-11-19 →
 |---|---|
 | `chrome-ev-changes.js` | EV announcements, contents (+attachments) and gradebook columns changed after the cutoff |
 | `chrome-ev-download.js` | downloads EV attachments to `~/Downloads` without exposing the signed URL |
+| `chrome-ev-attempts.js` | state of a group submission (status, submission date, attempts rule); file names not visible to students |
 | `chrome-sharepoint-docx-text.js` | text of a .docx straight from SharePoint, when the local OneDrive sync lags |
 | `chrome-whatsapp-read.js` | messages of a WhatsApp Web chat (needs one real `computer` click) |
 | `chrome-whatsapp-send.js` | sends a message, **only** with Lucas's OK on the exact text |

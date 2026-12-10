@@ -663,6 +663,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e) // band only in the terminal (Lucas 2026-12-10: noisy in Desktop)
     const now = await read($, phase)
     const sideRuns = await read($, side)
     if (e.props.hasSurvey || (now === 'idle' && sideRuns.length === 0)) return next(e)

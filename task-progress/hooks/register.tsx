@@ -256,6 +256,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e) // band only in the terminal (Lucas 2026-12-10: noisy in Desktop)
     const now = await $.clock.now()
     const shown = (await read($, tasks)).filter(t => t.endedAt === null || now - t.endedAt < LINGER_MS)
     if (shown.length === 0) return next(e)

@@ -95,6 +95,7 @@ Recipes that worked against the real sources in Claude in Chrome (2026-11-19 →
 | `chrome-ev-attempts.js` | state of a group submission (status, submission date, attempts rule); file names not visible to students |
 | `chrome-sharepoint-docx-text.js` | text of a .docx straight from SharePoint, when the local OneDrive sync lags |
 | `chrome-whatsapp-read.js` | messages of a WhatsApp Web chat (needs one real `computer` click) |
+| `chrome-whatsapp-search.js` | searches a word across all WhatsApp chats (real click + type in the search box, then lists results); found the PGPI classmates' thread 2026-12-14 |
 | `chrome-whatsapp-send.js` | sends a message, **only** with Lucas's OK on the exact text |
 | `read-mpp.py` | reads a MS Project `.mpp` locally |
 

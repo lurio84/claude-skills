@@ -14,6 +14,8 @@ export type Task = {
   changedAt: number
   note: string
   tail: string[]
+  /** Files the command itself sends its output to (`> build.log`): the one written last is the log to follow. */
+  logs?: string[]
   /** The command, whitespace collapsed: the key its past durations are kept under in `$.store`. */
   key?: string
   /** Its average past duration (ms) when it last ran to exit 0; the bar fills by time against it when the log gives no number. */

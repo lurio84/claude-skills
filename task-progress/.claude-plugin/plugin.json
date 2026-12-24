@@ -1,6 +1,6 @@
 {
   "name": "task-progress",
-  "version": "0.1.0",
-  "description": "Progress bars above the prompt for background Bash tasks, and a pane with each task's live log",
+  "version": "0.2.0",
+  "description": "One row above the prompt for each background shell task (time, last useful log line, a bar when there is real progress), and a pane with its live log",
   "types": "./types/index.d.ts"
 }

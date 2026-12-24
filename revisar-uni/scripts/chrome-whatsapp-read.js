@@ -1,7 +1,7 @@
-// Claude in Chrome recipe (worked 2026-11-21 on WhatsApp Web, group «PGPI"): two javascript_tool calls + one real click.
+// Claude in Chrome recipe (worked 2026-11-21 on WhatsApp Web): two javascript_tool calls + one real click.
 // Step 1 (javascript_tool, tab on https://web.whatsapp.com/): scroll the virtualised sidebar to the exact title, return its centre.
 //   Set TITLE first. Then click the returned {x,y} with computer left_click (synthetic DOM clicks don't open chats).
-const TITLE = 'PGPI';
+const TITLE = '_CHAT_TITLE_';   // values: the subject's Fuentes note in the vault
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let pane = null; for (let i = 0; i < 60 && !(pane = document.querySelector('#pane-side')); i++) await sleep(1000);
 if (!pane) 'no chat list (login/QR?)'; else {

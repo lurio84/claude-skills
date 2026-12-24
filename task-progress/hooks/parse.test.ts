@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BLIND_PIPE, estimate, keyOf, parse, remember } from './register'
+import { estimate, isNoise, keyOf, labelOf, parse, redirects, remember } from './parse'
 import type { Task } from '../types'
 
 test('an explicit PROGRESS line wins over the last line', async () => {
@@ -23,18 +23,54 @@ test('a task stopped with TaskStop ends on [killed]', async () => {
   expect(p.cur).toBe(2)
 })
 
-test('a bare percentage and the exit marker', async () => {
-  const p = parse('downloading 37.5% done\n\n[exited with code 1]\n')
+test('the shapes real progress bars print, and the exit marker', async () => {
+  const p = parse('[download]  37.5% of 10.00MiB at 2MiB/s\n\n[exited with code 1]\n')
   expect(p.frac).toBe(0.375)
   expect(p.exitCode).toBe(1)
-  expect(p.note).toBe('downloading 37.5% done')
+  expect(parse('[12/340] Building CXX object a.o').cur).toBe(12)
+  expect(parse('tests/test_a.py ........   [ 12%]').frac).toBe(0.12)
+  expect(parse('model:  35%|###   | 1.2G/3.4G [00:10<00:20]').frac).toBe(0.35)
 })
 
-test("BLIND_PIPE flags filter pipes that hide a background job output", async () => {
-  expect(BLIND_PIPE.test('python x.py 2>&1 | grep -vi warn | tail -3')).toBe(true)
-  expect(BLIND_PIPE.test('Get-Content log | Select-Object -Last 5')).toBe(true)
-  expect(BLIND_PIPE.test('python transcribe.py a.wav out.txt')).toBe(false)
-  expect(BLIND_PIPE.test('python agy_run.py --dir x --prompt-file p.txt | Out-File -Encoding utf8 out.txt')).toBe(false)
+test('numbers that are not progress draw no bar', async () => {
+  for (const line of [
+    ' Duration  323.59s (tests 100%)', 'fresh base 129.263 / 15307.60 | holds Ghoul Pile', 'engine 2/3 exit 0 [720 s]',
+    'base  A V +0.0 % E +0.0 % EHP +0.0 %', '⎯⎯⎯⎯[3/4]⎯', 'Mon 12/24 done', '[5/3] odd', '100000% wrong',
+  ]) expect(parse(line).frac).toBe(null)
+})
+
+test('a warning after a bar keeps the bar; a finished bar with work after it is gone', async () => {
+  expect(parse(' 40%|####   | 4/10 [00:04<00:06]\nUserWarning: slow path').frac).toBe(0.4)
+  expect(parse('100%|#######| 10/10 [00:10<00:00]\nloading the next model').frac).toBe(null)
+})
+
+test('the note is the last line that says something', async () => {
+  expect(parse('Checking autonomy rules\n88-    try:\n89-        run()\n90-    if code:').note).toBe('Checking autonomy rules')
+  expect(parse('Tests  57 passed (57)\n-rw-r--r-- 1 lucas 197609 3643 Dec 22 20:51 a.txt\n15:42\n-----').note).toBe('Tests  57 passed (57)')
+  expect(parse('1106\n').note).toBe('')
+  for (const line of ['2026-12-24 15:42:31 INFO start', '15:42:31 Compiling foo', 'Error: ENOENT', 'Serving https://localhost:8080/a'])
+    expect(isNoise(line)).toBe(false)
+  for (const line of ['src/report/top.ts:470:\t\tkind === "x"', '12:const a', '}', '{"a":1,']) expect(isNoise(line)).toBe(true)
+})
+
+test('text written by PowerShell as UTF-16 is still read', async () => {
+  expect(parse([...'PROGRESS 3/4 half'].join('\0') + '\0').cur).toBe(3)
+})
+
+const env = { cwd: 'C:\\repo', temp: 'C:\\Temp', home: 'C:\\Users\\me' }
+
+test('redirects finds the files a command writes its output to', async () => {
+  expect(redirects('npm test > build.log 2>&1', env)).toEqual(['C:\\repo/build.log'])
+  expect(redirects('cd /c/work && (a && b) &> "$TEMP/x y.log"; tail -3 "$TEMP/x y.log"', env)).toEqual(['C:\\Temp/x y.log'])
+  expect(redirects('S=C:/s/pad; mkdir -p $S; npm test > $S/a.log 2>$S/err.log; cat ~/b >> ${S}/c.log', env)).toEqual(['C:/s/pad/a.log', 'C:/s/pad/c.log'])
+  expect(redirects('P=$(cygpath -m "$TEMP/pob"); cd "$P/wt"; run > out.txt', env)).toEqual(['C:\\Temp/pob/wt/out.txt'])
+  expect(redirects('for i in 1 2; do x > part$i.log; done; y > /dev/null; z 2>&1 | tee /dev/stderr', env)).toEqual([])
+  expect(redirects("node -e 'xs.map(x => y)'", env)).toEqual([])
+})
+
+test('a command without a description is named by what it runs', async () => {
+  expect(labelOf('cd /c/repo && export A=1; T="x y"\nnpm  test --all')).toBe('npm test --all')
+  expect(labelOf('cd /c/repo')).toBe('cd /c/repo')
 })
 
 const running = (over: Partial<Task>): Task => ({

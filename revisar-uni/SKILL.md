@@ -17,7 +17,7 @@ Sources of truth for the current term live in the vault under `Universidad/2026-
 
 ### 1. Preflight
 
-Use Claude in Chrome (`mcp__claude-in-chrome__*`, Lucas's real logged-in Chrome; load the `anthropic-skills:chrome-browser` skill first). This run needs his EV session, not an isolated browser. "Evaluate" in this file means `mcp__claude-in-chrome__javascript_tool`, which truncates output at ~1000 chars: keep results in `window` and read them in slices. The old `mcp__playwright__*` (`--extension`) route was removed on 2026-11-30 (Lucas; unused since 2026-11-17). Its Playwright-only recipes are in the claude-skills git history if one is ever needed.
+Use Claude in Chrome (`mcp__claude-in-chrome__*`, Lucas's real logged-in Chrome; load the `anthropic-skills:chrome-browser` skill first). This run needs his EV session, not an isolated browser. "Evaluate" in this file means `mcp__claude-in-chrome__javascript_tool`, which truncates output at ~1000 chars: keep results in `window` and read them in slices. Fallback only when Claude in Chrome won't connect: `mcp__playwright__*` (`--extension`, back since 2026-12-08); its old Playwright-only recipes are in the claude-skills git history.
 
 **Expect to need a login first**: the EV session in that Chrome is usually expired (401 at the start of most runs). So at the very start, before any other step, navigate the tab to `https://ev.us.es` and ask Lucas to log in (2FA). Wait for his "listo", then continue with §2–§3.
 

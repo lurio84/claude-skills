@@ -1,5 +1,5 @@
 # Health snapshot for revisar-vault Phase 0b. Read-only.
-import glob, json, os, subprocess
+import glob, json, os, re, subprocess
 H = os.path.expanduser("~/.claude")
 MEM = f"{H}/projects/C--Users-lucas-SecondBrain/memory"
 TR = f"{H}/projects/C--Users-lucas-SecondBrain"
@@ -15,6 +15,7 @@ mem_lines = sum(1 for _ in open(f"{MEM}/MEMORY.md", encoding="utf-8"))
 if sizes[f"{MEM}/MEMORY.md"] > 10 * 1024 or mem_lines > 55:
     print(f"WARN MEMORY.md over cap (10 KB / 55 lines): {sizes[f'{MEM}/MEMORY.md']/1024:.1f} KB, {mem_lines} lines; rewrite or archive lines")
 read, sessions, dates = set(), 0, []
+MEM_NAME = re.compile(r"[\w-]+\.md")   # shell reads (cat, sed, head...) count too: 39 of 53 "never read" ones were (2026-12-24)
 for f in glob.glob(f"{TR}/*.jsonl"):
     sessions += 1
     for line in open(f, encoding="utf-8", errors="ignore"):
@@ -24,13 +25,16 @@ for f in glob.glob(f"{TR}/*.jsonl"):
         c = (e.get("message") or {}).get("content")
         if e.get("type") == "assistant" and isinstance(c, list):
             for b in c:
-                if b.get("type") == "tool_use" and b.get("name") == "Read":
+                if b.get("type") != "tool_use": continue
+                if b.get("name") == "Read":
                     read.add(os.path.basename(b.get("input", {}).get("file_path", "").replace("\\", "/")))
+                elif b.get("name") in ("Bash", "PowerShell"):
+                    read.update(MEM_NAME.findall(b.get("input", {}).get("command", "")))
 unused = [m for m in mems if m not in read]
 print(f"window: {min(dates)} -> {max(dates)}, sessions {sessions}")
 print(f"always-loaded: {total/1024:.1f} KB (hook {len(hook.encode())/1024:.1f} KB; " + ", ".join(f"{os.path.basename(os.path.dirname(p))}/{os.path.basename(p)} {s/1024:.1f}" for p, s in sizes.items()) + ")")
-print(f"memories: {len(mems)}, hot-index lines: {hot}, never Read in window: {len(unused)}")
-print("never Read:", " ".join(m[:-3] for m in unused))
+print(f"memories: {len(mems)}, hot-index lines: {hot}, never opened in window: {len(unused)}")
+print("never opened:", " ".join(m[:-3] for m in unused))
 # Live notes over 40 KB (threshold is intuition): usually a hub accumulating dated logs that belong in its -Historico note.
 V = "C:/Users/lucas/SecondBrain"
 big = sorted((os.path.getsize(p), os.path.relpath(p, V)) for p in glob.glob(f"{V}/**/*.md", recursive=True)

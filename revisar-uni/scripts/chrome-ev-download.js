@@ -7,7 +7,7 @@
 // Downloads queued while blocked are released afterwards as «name (1).pdf» duplicates:
 // hash-compare and delete them.
 // L = [[contentId, attachmentId, fileName], ...]
-const COURSE = '_108078_1';
+const COURSE = '_COURSE_ID_';   // from Curso-YYYY-YY.md in the vault
 const L = [];
 const out = [];
 for (const [c, a, name] of L) {

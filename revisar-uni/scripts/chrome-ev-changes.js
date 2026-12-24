@@ -6,7 +6,7 @@
 //   window._out.slice(0,950), window._out.slice(950,1900), ...
 // Course contents are also kept in window._ct for follow-up reads (item bodies, attachments).
 const CUT = '2026-11-16T11:56:38Z';                       // ev_last_sync (UTC)
-const C = { PSM: '_114393_1', EGC: '_112664_1', PGPI: '_108078_1' }; // from Curso-YYYY-YY.md
+const C = { SUBJECT_A: '_COURSE_ID_', SUBJECT_B: '_COURSE_ID_' }; // real names and ids: Curso-YYYY-YY.md in the vault (this repo is public)
 const B = '/learn/api/public/v1/';
 async function all(u) { let o = []; while (u) { const r = await fetch(u); if (!r.ok) return { err: r.status }; const j = await r.json(); o = o.concat(j.results || []); u = j.paging && j.paging.nextPage; } return o; }
 const isNew = x => (x.modified || x.created || '') > CUT;

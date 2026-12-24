@@ -2,52 +2,13 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Durations, Task } from '../types'
+import { ESTIMATE_CAP, KILLED, MAX_KEY, estimate, keyOf, labelOf, parse, redirects, remember } from './parse'
 
 const PANE = 'task-logs'
-const TAIL = 200 // log lines kept per task
 const LINGER_MS = 15_000 // a finished task stays in the band this long
 const LOST_MS = 60_000 // a task whose output file never shows up leaves the band after this
 const tasks = atom({ plugin: 'task-progress', key: 'tasks' } as const, [])
 const viewing = atom({ plugin: 'task-progress', key: 'viewing' } as const, null)
-
-const KILLED = 143 // a stopped task's file ends in `[killed]`, no code: shown as SIGTERM's
-const ANSI =/\x1b\[[0-9;?]*[A-Za-z]/g
-export const BLIND_PIPE = /\|\s*(tail|head|grep|sort|uniq|Select-Object\s+-(First|Last)|Select-String)\b/i
-const BLIND_PIPE_NOTE = 'task-progress: this background command pipes its output through a filter (tail/head/grep/Select-*), ' +
-  'so nothing reaches the output file until it ends and the progress bar stays blind. If the job is long, stop it and relaunch ' +
-  'without the pipe (filter when reading the file); scripts should print flushed `PROGRESS cur/total note` lines.'
-
-/** Progress from a task's output: an explicit `PROGRESS cur/total note` line wins, else tqdm / `N/M` / `NN%` on the last line. */
-export function parse(text: string) {
-  const lines = text.replace(ANSI, '').split(/\r\n|\r|\n/).map(l => l.trimEnd()).filter(l => l.trim() !== '')
-  const exit = /\[(?:exited with code (-?\d+)|killed)\]\s*$/.exec(text)
-  const body = exit ? lines.slice(0, -1) : lines
-  const last = body.at(-1) ?? ''
-  let cur: number | null = null
-  let total: number | null = null
-  let frac: number | null = null
-  let note = last
-
-  for (let i = body.length - 1; i >= 0; i--) {
-    const m = /^PROGRESS\s+(\d+)\s*\/\s*(\d+)\s*(.*)$/.exec(body[i]!.trim())
-    if (m) {
-      cur = Number(m[1]); total = Number(m[2]); note = m[3] || last
-      break
-    }
-  }
-  if (total === null) {
-    const nm = /(\d+)\s*\/\s*(\d+)(?!\d)/.exec(last)
-    const pct = /(\d{1,3}(?:\.\d+)?)\s*%/.exec(last)
-    if (nm && Number(nm[2]) > 0 && Number(nm[1]) <= Number(nm[2])) {
-      cur = Number(nm[1]); total = Number(nm[2])
-    } else if (pct) {
-      frac = Math.min(1, Number(pct[1]) / 100)
-    }
-  }
-  if (total) frac = cur! / total
-
-  return { lines: body.slice(-TAIL), cur, total, frac, note, exitCode: exit ? (exit[1] === undefined ? KILLED : Number(exit[1])) : null }
-}
 
 const clock = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000))
@@ -57,7 +18,7 @@ const clock = (ms: number) => {
   return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
 }
 
-const MAX_READ = 4 * 1024 * 1024 // `$.fs.read` rejects a bigger file, and takes no offset to read its end
+const TAIL_BYTES = 64 * 1024 // read from the end of a log each time it grows, however big it is
 // The braille "dots" spinner of npm/ora (cli-spinners), one frame per 100 ms redraw (Lucas, 2026-12-06: dots, not Claude's star)
 const GLYPHS = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const glyph = (now: number) => GLYPHS[Math.floor(now / 100) % GLYPHS.length] ?? '⠋'
@@ -71,29 +32,9 @@ function smooth(t: Task, now: number) {
   return Math.min(t.frac + rate * (now - t.changedAt), cap - 0.002, 0.999)
 }
 
-const DURATIONS = 'durations' // `$.store` key: past run times per command, shared by every session
-const MAX_KEPT = 300 // commands remembered; the least recently run go first
-const MAX_KEY = 1000 // longer commands (inline scripts, heredocs) are one-offs: not kept, so 300 entries stay far under the 4 MiB store cap
-const ESTIMATE_CAP = 0.95 // a run slower than its average waits here instead of pretending to be done
-
-/** A command's history key: the command with its whitespace collapsed. */
-export const keyOf = (command: string) => command.trim().replace(/\s+/g, ' ')
-
-/** History after a run of `ms` that exited 0: a moving average (newest run weighs 0.3), oldest entries dropped past MAX_KEPT. */
-export function remember(history: Durations, key: string, ms: number, now: number): Durations {
-  const old = history[key]
-  const next = { ...history, [key]: old ? { ms: Math.round(old.ms * 0.7 + ms * 0.3), n: old.n + 1, at: now } : { ms, n: 1, at: now } }
-  const keys = Object.keys(next)
-  if (keys.length <= MAX_KEPT) return next
-  const keep = new Set(keys.sort((a, b) => next[b]!.at - next[a]!.at).slice(0, MAX_KEPT))
-  return Object.fromEntries(Object.entries(next).filter(([k]) => keep.has(k)))
-}
-
-/** Time-based fill for a running task whose log gives no number: elapsed against its past average, held at ESTIMATE_CAP. */
-export function estimate(t: Task, now: number) {
-  if (t.endedAt !== null || t.frac !== null || !t.expectMs) return null
-  return Math.min(ESTIMATE_CAP, (now - t.startedAt) / t.expectMs)
-}
+// `$.store` key: past run times per command, shared by every session. The first history, `durations`, timed a command that
+// was moved to the background from the move and not from its start (about 2 min short, 2026-12-24), so it is dropped.
+const DURATIONS = 'durations-2'
 
 const mix = (a: number[], b: number[], k: number) =>
   '#' + a.map((x, i) => Math.round(x + (b[i]! - x) * k).toString(16).padStart(2, '0')).join('')
@@ -103,21 +44,9 @@ const FILL = [229, 231, 235]
 const TRACK = [58, 64, 75]
 const TRACK_HEX = '#3a404b'
 
-/**
- * A running task's bar, one cell per entry: ▬ filled, ─ empty, the leading cell brightening with the fraction of
- * its cell; with no number yet, a short run of ▬ sweeps back and forth.
- */
-function cells(frac: number | null, width: number, now: number) {
+/** A running task's bar, one cell per entry: ▬ filled, ─ empty, the leading cell brightening with the fraction of its cell. */
+function cells(frac: number, width: number) {
   const out: { ch: string; color: string }[] = []
-  if (frac === null) {
-    const pos = (now / 60) % (2 * width)
-    const at = pos < width ? pos : 2 * width - pos
-    for (let i = 0; i < width; i++) {
-      const k = Math.max(0, 1 - Math.abs(i - at) / 2.5)
-      out.push(k > 0 ? { ch: '▬', color: mix(TRACK, FILL, k) } : { ch: '─', color: TRACK_HEX })
-    }
-    return out
-  }
   const x = frac * width
   const full = Math.floor(x)
   for (let i = 0; i < width; i++) {
@@ -128,11 +57,21 @@ function cells(frac: number | null, width: number, now: number) {
   return out
 }
 
+/** A log line to show in red; `0 failed` and `no errors` are good news. */
+const isBad = (line: string) => /error|traceback|exception|failed/i.test(line.replace(/\b(?:0|no) (?:errors?|exceptions?|failed|failures?)\b/gi, ''))
+
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, Math.max(0, n - 1)) + '…' : s)
 
+/** The end of a log, from its first whole line; only the last TAIL_BYTES of a big one. */
+async function readTail($: EngineInterface, path: string, size: number) {
+  if (size <= TAIL_BYTES) return await $.fs.read(path)
+  const text = await $.fs.read(path, { offset: size - TAIL_BYTES, length: TAIL_BYTES })
+  return text.slice(text.search(/[\r\n]/) + 1)
+}
+
 /**
- * Where a task's output really is. The guess built from `$.session.id()` misses after a `/clear` (the output keeps
- * going to another session folder), so look for `tasks\<id>.output` in every session folder of this project.
+ * Where a task's output really is, for a build that doesn't say it in `backgroundOutputPath`. The guess built from
+ * `$.session.id()` misses after a `/clear` (the output keeps going to another session folder), so look for `tasks\<id>.output` in every session folder of this project.
  * The project folder used to be the cwd with :\/ as dashes; newer builds (seen 2026-11-05, 2.1.318) use a hash,
  * so also take any folder under %TEMP%\claude that holds this session's folder.
  */
@@ -155,94 +94,114 @@ async function locate($: EngineInterface, t: Task) {
   return null
 }
 
+const sizes = new Map<string, string>() // task id → the log last read and its size: nothing new there, nothing to read
+
+/** What changed in a running task since the last look, or null. */
+async function look($: EngineInterface, t: Task, now: number): Promise<Partial<Task> | null> {
+  const path = t.found ? t.path : await locate($, t)
+  if (path === null) return now - t.startedAt > LOST_MS ? { endedAt: now, note: 'log not found' } : null
+  const own = await $.fs.stat(path)
+  // The command may write to a file of its own (`npm test > build.log`): of all its logs, follow the one written last.
+  let log = { path, size: own.size, mtimeMs: own.size > 0 ? own.mtimeMs : 0 }
+  for (const p of t.logs ?? []) {
+    const s = await $.fs.stat(p).catch(() => null)
+    if (s?.kind === 'file' && s.size > 0 && s.mtimeMs >= t.startedAt && s.mtimeMs > log.mtimeMs) log = { path: p, size: s.size, mtimeMs: s.mtimeMs }
+  }
+  const stamp = `${own.size} ${log.path} ${log.size}`
+  if (sizes.get(t.id) === stamp) return t.found ? null : { path, found: true }
+
+  // Only the task's own log says that it ended.
+  const mine = parse(await readTail($, path, own.size))
+  const p = log.path === path || mine.exitCode !== null || mine.frac !== null ? mine : parse(await readTail($, log.path, log.size))
+  sizes.set(t.id, stamp)
+  // A PROGRESS line can scroll out of the part that is read: the last number stays.
+  const kept = p.frac === null && t.total !== null && log.size > TAIL_BYTES
+  return {
+    path, found: true, note: p.note, tail: p.lines.length > 0 ? p.lines : t.tail,
+    ...(kept ? {} : { cur: p.cur, total: p.total, frac: p.frac }),
+    ...(!kept && p.frac !== t.frac ? { changedAt: now } : {}),
+    ...(mine.exitCode !== null ? { exitCode: mine.exitCode, endedAt: now } : {}),
+  }
+}
+
+async function poll($: EngineInterface) {
+  const list = await read($, tasks)
+  const now = await $.clock.now()
+  if (!list.some(t => t.endedAt === null)) {
+    // Redraw while a finished row lingers, so it leaves the band on time.
+    if (list.some(t => now - t.endedAt! < LINGER_MS + 2000)) $.ui.invalidate('ui.render')
+    return
+  }
+  const fresh: Record<string, Partial<Task>> = {}
+  await Promise.all(list.filter(t => t.endedAt === null).map(async t => {
+    const seen = await look($, t, now).catch(() => null) // the file is being written: next second
+    if (seen !== null) fresh[t.id] = seen
+  }))
+  if (Object.keys(fresh).length === 0) return
+  await update($, tasks, all => all.map(t => (fresh[t.id] ? { ...t, ...fresh[t.id] } : t)))
+  for (const t of list) {
+    const code = fresh[t.id]?.exitCode
+    if (code === undefined || code === null) continue // still running, or lost (no toast for those)
+    sizes.delete(t.id)
+    $.ui.toast(`${code === 0 ? '✓' : code === KILLED ? '■ stopped' : `✗ exit ${code}`}  ${t.label} · ${clock(now - t.startedAt)}`)
+  }
+  // After the toasts: a store write can reject (4 MiB cap, another session holding its lock), and the history is a nicety.
+  const done = list.filter(t => t.key && t.key.length <= MAX_KEY && fresh[t.id]?.exitCode === 0)
+  if (done.length > 0) {
+    try {
+      let history = ((await $.store.get(DURATIONS)) ?? {}) as Durations
+      for (const t of done) history = remember(history, t.key!, now - t.startedAt, now)
+      await $.store.set(DURATIONS, history)
+    } catch {}
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'logs', description: 'Show the live log of the latest background task' })
 
-    // Animation frames (spinner, sweep, extrapolated fill) while something runs.
+    // Animation frames (spinner, extrapolated fill) while something runs.
     $.clock.every(100, async () => {
       if ((await read($, tasks)).some(t => t.endedAt === null)) $.ui.invalidate('ui.render')
     })
 
-    // Poll the output file of every running task once a second.
+    await $.store.delete('durations').catch(() => {})
+
+    // Poll the logs of every running task once a second.
+    let busy = false // a tick still waiting for the disk: the next one skips
     $.clock.every(1000, async () => {
-      const list = await read($, tasks)
-      const now = await $.clock.now()
-      if (!list.some(t => t.endedAt === null)) {
-        // Redraw while a finished row lingers, so it leaves the band on time.
-        if (list.some(t => now - t.endedAt! < LINGER_MS + 2000)) $.ui.invalidate('ui.render')
-        return
-      }
-      const fresh: Record<string, Partial<Task>> = {}
-      for (const t of list) {
-        if (t.endedAt !== null) continue
-        const path = t.found ? t.path : await locate($, t)
-        if (path === null) {
-          if (now - t.startedAt > LOST_MS) fresh[t.id] = { endedAt: now, note: 'log not found' }
-          continue
-        }
-        let text: string
-        try {
-          text = await $.fs.read(path)
-        } catch {
-          // A log past the read limit can no longer be followed: say so and let the row go, instead of a bar that
-          // stays frozen for good. Any other failure (the file is being written) is tried again next second.
-          const size = await $.fs.stat(path).then(s => s.size, () => 0)
-          if (size > MAX_READ) fresh[t.id] = { path, found: true, endedAt: now, note: 'log over 4 MiB: no longer followed (the job may still be running)' }
-          continue
-        }
-        const p = parse(text)
-        fresh[t.id] = {
-          path, found: true,
-          cur: p.cur, total: p.total, frac: p.frac, note: p.note, tail: p.lines,
-          ...(p.frac !== t.frac ? { changedAt: now } : {}),
-          ...(p.exitCode !== null ? { exitCode: p.exitCode, endedAt: now } : {}),
-        }
-      }
-      await update($, tasks, all => all.map(t => (fresh[t.id] ? { ...t, ...fresh[t.id] } : t)))
-      for (const t of list) {
-        const f = fresh[t.id]
-        if (f?.exitCode === undefined) continue // still running, or lost (no toast for those)
-        $.ui.toast(`${f.exitCode === 0 ? '✓' : `✗ exit ${f.exitCode}`}  ${t.label} · ${clock(now - t.startedAt)}`)
-      }
-      // After the toasts: a store write can reject (4 MiB cap, another session holding its lock), and the history is a nicety.
-      const done = list.filter(t => t.key && t.key.length <= MAX_KEY && fresh[t.id]?.exitCode === 0)
-      if (done.length > 0) {
-        try {
-          let history = ((await $.store.get(DURATIONS)) ?? {}) as Durations
-          for (const t of done) history = remember(history, t.key!, now - t.startedAt, now)
-          await $.store.set(DURATIONS, history)
-        } catch {}
-      }
+      if (busy) return
+      busy = true
+      try { await poll($) } finally { busy = false }
     })
 
     return next(e)
   })
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    const asked = await $.clock.now()
     const ran = await next(e)
-    const id = ran.deny === undefined && !ran.isError ? ran.result?.backgroundTaskId : undefined
+    const result = ran.deny === undefined && !ran.isError ? ran.result : undefined
+    const id = result?.backgroundTaskId
     if (id === undefined) return ran
 
-    const [temp, cwd, session, now] = await Promise.all([
-      $.env.get('TEMP'), $.session.cwd(), $.session.id(), $.clock.now(),
+    const [temp, home, cwd, session, now] = await Promise.all([
+      $.env.get('TEMP'), $.env.get('USERPROFILE'), $.session.cwd(), $.session.id(), $.clock.now(),
     ])
-    // Claude Code writes background output to %TEMP%\claude\<cwd with :\/ as dashes>\<session id>\tasks\<id>.output
+    // A command moved to the background (its timeout, a message for Claude, Ctrl+B) had been running all along.
+    const startedAt = e.run_in_background ? now : result?.timedOutAfterMs ? now - result.timedOutAfterMs : asked
+    // Older builds don't say the path: %TEMP%\claude\<cwd with :\/ as dashes>\<session id>\tasks\<id>.output, or `locate`.
     // Kept even when the file is not there yet: the poll retries it every second.
-    const path = temp ? `${temp}\\claude\\${cwd.replace(/[:\\/]/g, '-')}\\${session}\\tasks\\${id}.output` : null
+    const path = result?.backgroundOutputPath
+      ?? (temp ? `${temp}\\claude\\${cwd.replace(/[:\\/]/g, '-')}\\${session}\\tasks\\${id}.output` : null)
     const key = keyOf(e.command)
     const past = (((await $.store.get(DURATIONS)) ?? {}) as Durations)[key]
     const task: Task = {
-      id, label: e.description || e.command.slice(0, 60), path, startedAt: now, endedAt: null, exitCode: null,
-      cur: null, total: null, frac: null, changedAt: now, note: path ? '' : '(TEMP not set: no log)', tail: [],
-      key, expectMs: past?.ms ?? null,
+      id, label: e.description || labelOf(e.command), path, startedAt, endedAt: null, exitCode: null,
+      cur: null, total: null, frac: null, changedAt: startedAt, note: path ? '' : '(TEMP not set: no log)', tail: [],
+      key, expectMs: past?.ms ?? null, logs: temp && home ? redirects(e.command, { cwd, temp, home }) : [],
     }
     await update($, tasks, all => [...all.filter(t => t.id !== id), task].slice(-20))
-
-    // A filter pipe holds the job's lines back until it ends, so the bar stays blind (memory feedback_progress_mod_convention).
-    if (ran.deny === undefined && BLIND_PIPE.test(e.command)) {
-      return { ...ran, context: [...(ran.context ?? []), BLIND_PIPE_NOTE] }
-    }
     return ran
   }).catch(($, e, next) => next(e)) // tracking must never block a Bash call
 
@@ -264,44 +223,49 @@ export const register: Register = on => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const cols = e.props.bodyColumns ?? 80
     const barWidth = Math.max(10, Math.min(32, cols - 66))
-    const labelWidth = Math.min(26, Math.max(...shown.map(t => t.label.length)))
+    const rows = shown.map(t => {
+      const estimated = estimate(t, now)
+      const frac = t.endedAt === null ? smooth(t, now) ?? estimated : null
+      // From the time so far and what the bar shows, so it grows when a step drags on instead of sitting at 0:00.
+      const eta = t.frac !== null && frac !== null && frac > 0.02 && t.frac < 1
+        ? `ETA ${clock(((now - t.startedAt) * (1 - frac)) / frac)}`
+        : estimated !== null && estimated < ESTIMATE_CAP ? `ETA ~${clock(t.expectMs! - (now - t.startedAt))}` : ''
+      const count = t.total !== null ? `${t.cur}/${t.total}` : ''
+      const suffix = `(${[clock((t.endedAt ?? now) - t.startedAt), cols < 90 ? '' : eta, cols < 100 ? '' : count].filter(Boolean).join(' · ')})`
+      const pct = frac === null ? '' : `${estimated === null ? '' : '~'}${Math.floor(frac * 100)}%`.padStart(4)
+      // What the label can take: the row less the glyph, the bar with its percent, the suffix and the log button.
+      return { t, frac, pct, suffix, room: Math.max(12, cols - 2 - (frac === null ? 0 : barWidth + 7) - suffix.length - 12) }
+    })
+    // Rows with a bar share one label width, so their bars line up.
+    const barred = rows.filter(r => r.frac !== null)
+    const labelWidth = Math.min(...barred.map(r => r.room), Math.max(0, ...barred.map(r => r.t.label.length)))
 
-    // Each task follows Claude's own spinner row: its glyph, the bar, a dim "(time · ETA · n/m)" suffix and the
-    // note under ⎿; once the task is done, one dim line.
+    // Each task follows Claude's own spinner row: its glyph, the description, a dim "(time · ETA · n/m)" suffix and the log's
+    // last useful line under ⎿; once the task is done, one dim line. A bar only with a number behind it (Lucas, 2026-12-24).
     return (
       <Box flexDirection="column" marginTop={1}>
-        {shown.map(t => {
-          const end = t.endedAt ?? now
+        {rows.map(({ t, frac, pct, suffix, room }) => {
           const lost = t.endedAt !== null && t.exitCode === null
-          const failed = t.endedAt !== null && !lost && t.exitCode !== 0
+          const stopped = t.exitCode === KILLED
+          const failed = t.endedAt !== null && !lost && !stopped && t.exitCode !== 0
           if (t.endedAt !== null) {
             return (
               <Text key={t.id} dimColor wrap="truncate-end">
-                <Text color={failed ? '#ff6b6b' : undefined}>{lost ? '–' : failed ? '✗' : '✓'}</Text> {cut(t.label, cols - 24)} · {clock(end - t.startedAt)}{failed ? ` · exit ${t.exitCode}` : ''}{lost && t.note ? ` · ${t.note}` : ''}
+                <Text color={failed ? '#ff6b6b' : undefined}>{lost ? '–' : stopped ? '■' : failed ? '✗' : '✓'}</Text> {cut(t.label, cols - 24)} · {clock(t.endedAt - t.startedAt)}{failed ? ` · exit ${t.exitCode}` : stopped ? ' · stopped' : ''}{lost && t.note ? ` · ${t.note}` : ''}
               </Text>
             )
           }
-          // A number from the log wins; else the past average fills the bar by time, its percent marked `~`.
-          const guess = estimate(t, now)
-          const shownFrac = smooth(t, now) ?? guess
-          const eta = t.frac !== null && t.frac > 0.02 && t.frac < 1 && t.changedAt > t.startedAt
-            ? `ETA ${clock(((t.changedAt - t.startedAt) * (1 - t.frac)) / t.frac - (now - t.changedAt))}`
-            : guess !== null && guess < ESTIMATE_CAP ? `ETA ~${clock(t.expectMs! - (now - t.startedAt))}` : ''
-          const count = t.total !== null ? `${t.cur}/${t.total}` : ''
-          const pct = shownFrac === null ? '    '
-            : guess !== null && smooth(t, now) === null ? `~${String(Math.floor(shownFrac * 100)).padStart(2)}%`
-            : `${String(Math.floor(shownFrac * 100)).padStart(3)}%`
-          const suffix = [clock(end - t.startedAt), cols < 90 ? '' : eta, cols < 100 ? '' : count].filter(Boolean).join(' · ')
           return (
             <Box key={t.id} flexDirection="column">
               <Box>
                 <Text>{glyph(now - t.startedAt)} </Text>
-                <Text>{cut(t.label, labelWidth).padEnd(labelWidth)}  </Text>
-                {cells(shownFrac, barWidth, now).map((c, k) => (
+                <Text>{frac === null ? cut(t.label, room) : cut(t.label, labelWidth).padEnd(labelWidth)}</Text>
+                {frac !== null && <Text>  </Text>}
+                {frac !== null && cells(frac, barWidth).map((c, k) => (
                   <Text key={`c${k}`} color={c.color}>{c.ch}</Text>
                 ))}
-                <Text> {pct}</Text>
-                <Text dimColor> ({suffix})  </Text>
+                {frac !== null && <Text> {pct}</Text>}
+                <Text dimColor> {suffix}  </Text>
                 <Button key={`log-${t.id}`} label="log" onPress={async () => {
                   await update($, viewing, () => t.id)
                   await $.ui.open({ id: PANE, title: 'Task logs' })
@@ -329,7 +293,7 @@ export const register: Register = on => {
           {list.slice(-6).map(x => (
             <Button key={`pick-${x.id}`} variant={x.id === t?.id ? 'primary' : undefined}
               onPress={() => update($, viewing, () => x.id)}>
-              {cut(x.label, 18)}{x.endedAt === null ? ' …' : x.exitCode === 0 ? ' ✓' : ' ✗'}
+              {cut(x.label, 18)}{x.endedAt === null ? ' …' : x.exitCode === 0 ? ' ✓' : x.exitCode === KILLED ? ' ■' : ' ✗'}
             </Button>
           ))}
         </Box>
@@ -338,7 +302,7 @@ export const register: Register = on => {
         {t !== undefined && t.tail.length === 0 && t.path !== null && <Text dimColor>(no output yet)</Text>}
         {t !== undefined && t.tail.slice(-room).map((line, i) => (
           <Text key={`l${i}`} dimColor={t.endedAt !== null}
-            color={/error|traceback|exception|failed/i.test(line) ? '#ff6b6b' : /warn/i.test(line) ? '#e5c07b' : undefined}>
+            color={isBad(line) ? '#ff6b6b' : /warn/i.test(line) ? '#e5c07b' : undefined}>
             {cut(line, cols)}
           </Text>
         ))}

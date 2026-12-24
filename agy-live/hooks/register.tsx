@@ -65,8 +65,27 @@ const REARM_MS = 60_000   // after a run ends, how long the band watches for the
 // runs on 2026-11-05; none at low), so a wait on the model is Claude's "thinking", or "requesting" for -low models.
 type Mode = 'requesting' | 'thinking' | 'responding' | 'tool'
 
-let tick: { cancel: () => void } | undefined
-let spin: { cancel: () => void } | undefined
+// A clock timer that skips a beat while its last callback is still running ($.clock.every fires regardless: on a busy
+// session the 50 ms callbacks piled up, fought over the same atoms and `update` gave up, 2026-12-24). The callback gets
+// its own timer: it cancels that one, and checks `live` after an await, since a cancel doesn't stop a callback under way.
+type Timer = { live: boolean; cancel: () => void }
+function repeat($: EngineInterface, ms: number, fn: (self: Timer) => Promise<void>): Timer {
+  let busy = false
+  const raw = $.clock.every(ms, async () => {
+    if (busy || !self.live) return
+    busy = true
+    try { await fn(self) } finally { busy = false }
+  })
+  const self: Timer = { live: true, cancel: () => { self.live = false; raw.cancel() } }
+  return self
+}
+
+// Whether the main band follows a run, and which turn of the band this is. Plain variables, not the `phase` atom: they
+// change with no await in between, so two calls at once can't both take the band. `phase` is only what gets drawn.
+let bandOn = false
+let epoch = 0
+let tick: Timer | undefined    // reads the band's log; set only while a run is followed and set up
+let spin: Timer | undefined    // the one 50 ms animation timer, for the band and the side rows
 let runStart = 0   // Claude's animation clock starts with the spinner
 let verb = 'Working'
 let pastVerb = 'Worked'
@@ -80,7 +99,7 @@ let thinkingStart: number | null = null
 let thoughtMs: number | null = null
 let thoughtAt = 0          // when "thought for" takes over from "thinking"
 let wallStart: number | null = null   // the run's own start, from its log header: the timer counts from here
-let rearm: { cancel: () => void } | undefined
+let rearm: Timer | undefined
 let runHeader: string | undefined   // header of the run the band is showing, once it has appeared
 let stalledEased = 0
 let thinkingEased = 0
@@ -154,6 +173,7 @@ export function pickProviderLog(entries: LogEntry[], sid: string, prov: Provider
 }
 
 async function load($: EngineInterface): Promise<string> {
+  const mine = epoch
   const home = (await $.env.get('USERPROFILE')) ?? ''
   let text = ''
   try {
@@ -161,7 +181,7 @@ async function load($: EngineInterface): Promise<string> {
   } catch {
     return ''
   }
-  await update($, lines, () => text.replace(/^﻿/, '').split(/\r?\n/))
+  await update($, lines, old => (epoch === mine ? text.replace(/^﻿/, '').split(/\r?\n/) : old))
   return text
 }
 
@@ -181,13 +201,27 @@ async function loadPane($: EngineInterface, prov: Provider): Promise<void> {
 
 async function watch($: EngineInterface, prov: Provider = 'agy', tag: string | null = null, handover = false): Promise<void> {
   // A later command that only mentions agy_run.py/deepseek_run.py (a grep, a cat) must not reset a band that is already running.
-  if ((await read($, phase)) === 'running') return
+  if (bandOn) return
+  bandOn = true
+  const mine = ++epoch
+  rearm?.cancel()
+  rearm = undefined
   bandProvider = prov
   bandTag = tag
-  await update($, provider, () => prov)
+  try {
+    await setUp($, prov, tag, handover, mine)
+  } catch (err) {
+    if (epoch === mine) { bandOn = false; epoch++ }   // never leave the band taken with no timer to release it
+    throw err
+  }
+}
+
+async function setUp($: EngineInterface, prov: Provider, tag: string | null, handover: boolean, mine: number): Promise<void> {
+  await update($, provider, old => (epoch === mine ? prov : old))
   // the band's run no longer needs its side row (the side poll would take up to a second to drop it)
   await update($, side, rs => rs.filter(r => !(r.provider === prov && r.tag === (tag ?? ''))))
   const current = (await load($)).replace(/^﻿/, '')
+  if (epoch !== mine) return
   // Handover race: the run chosen by stop() wrote its footer between the scan and now. Run the normal end path on it.
   if (handover && current.startsWith('=====') && /\n----- /.test(current)) {
     const began = headerTime(current.split(/\r?\n/)[0])
@@ -201,14 +235,12 @@ async function watch($: EngineInterface, prov: Provider = 'agy', tag: string | n
   const before = inProgress ? undefined : current.split(/\r?\n/)[0]
   previousHeader = before
   const startedAt = await $.clock.now()
-  tick?.cancel()
-  spin?.cancel()
-  rearm?.cancel()
   // a run already in progress counts from its own start, not from this attach
   wallStart = inProgress ? headerTime(current.split(/\r?\n/)[0]) : null
   await update($, elapsed, () => 0)
-  await update($, phase, () => 'running' as Phase)
   await update($, shownTokens, () => 0)
+  await update($, phase, old => (epoch === mine ? 'running' : old))
+  if (epoch !== mine) return
   runStart = startedAt
   verb = VERBS[Math.floor(Math.random() * VERBS.length)] ?? 'Working'          // fixed for the run, like Claude's turn
   pastVerb = PAST_VERBS[Math.floor(Math.random() * PAST_VERBS.length)] ?? 'Worked'
@@ -223,46 +255,15 @@ async function watch($: EngineInterface, prov: Provider = 'agy', tag: string | n
   runHeader = inProgress ? current.split(/\r?\n/)[0] : undefined
   stalledEased = 0
   thinkingEased = 0
-  spin = $.clock.every(TICK_MS, async () => {
-    await update($, frame, n => (n + 1) % 100000)
-    const now = await $.clock.now()
-    const run = thisRun(await read($, lines))
-    const was = mode
-    mode = currentMode(run)
-    // Claude's tool window (Ve): opens when a tool starts (reopens if the last one had closed), closes when none
-    // runs, and is cleared once thinking starts.
-    if (mode === 'tool') {
-      if (toolWindowStart === null || toolWindowEnd !== null) toolWindowStart = now
-      toolWindowEnd = null
-    } else if (toolWindowStart !== null && toolWindowEnd === null) toolWindowEnd = now
-    if (mode === 'thinking' && was !== 'thinking') { thinkingStart = now; toolWindowStart = null; toolWindowEnd = null }
-    // Claude's Xe: a burst shorter than 2 s still reads "thinking" for 2 s, then "thought for Ns" shows for 2 s.
-    if (mode !== 'thinking' && was === 'thinking' && thinkingStart !== null) {
-      thoughtMs = now - thinkingStart
-      thoughtAt = now + Math.max(0, THOUGHT_MS - thoughtMs)
-      thinkingStart = null
-    }
-    // Targets as in Claude's Ye/Fe: 0 → 1 between 10 s and 20 s, eased 10 % of the gap per 50 ms.
-    const stalledTarget = mode === 'responding' ? Math.min(1, Math.max(0, (now - lastChangeAt - 10_000) / 10_000)) : 0
-    const thinkingTarget = mode === 'thinking' && thinkingStart !== null ? Math.min(1, Math.max(0, (now - thinkingStart - 10_000) / 10_000)) : 0
-    stalledEased = ease(stalledEased, stalledTarget)
-    thinkingEased = ease(thinkingEased, thinkingTarget)
-    // Claude animates response characters (shown as chars / 4 tokens): every 50 ms +3 when the gap is < 70,
-    // max(8, 15 % of it) when < 200, else +50; a gap over 2000 jumps. The atom keeps characters despite its name.
-    const target = liveTokens(run) * 4
-    await update($, shownTokens, n => {
-      const gap = target - n
-      if (gap <= 0 || gap > SNAP_CHARS) return target
-      return Math.min(target, n + (gap < 70 ? 3 : gap < 200 ? Math.max(8, Math.ceil(gap * 0.15)) : 50))
-    })
-  })
-  tick = $.clock.every(500, async () => {
+  tick = repeat($, 500, async self => {
     const text = await load($)
     const now = await $.clock.now()
+    if (!self.live) return
     // While the band follows a tagged run, a new untagged run (e.g. chained after one that ended) takes the band;
     // the tagged run goes on as a side line.
     if (bandTag !== null) {
       const untagged = (await scanRuns($)).filter(r => r.tag === null && r.running).sort((a, b) => a.start - b.start)[0]
+      if (!self.live) return
       if (untagged) {
         await stop($, 'idle')
         await startSide($)
@@ -285,6 +286,7 @@ async function watch($: EngineInterface, prov: Provider = 'agy', tag: string | n
     // the timer counts from the run's own start once its header is there (never ahead of the clock)
     const fromHeader = wallStart !== null && wallStart <= now ? Math.round((now - wallStart) / 1000) : seconds
     await update($, elapsed, shown => Math.max(shown, fromHeader)) // the header is stamped a moment after the launch: never step back
+    if (!self.live) return
     if (text.length !== lastLength) { lastLength = text.length; lastChangeAt = now }
     if (isNewRun && /\n----- /.test(text)) await stop($, 'done')
     // past 60 minutes with no footer the band gives up quietly ('done' with no footer drew a false red "needs a look");
@@ -293,6 +295,52 @@ async function watch($: EngineInterface, prov: Provider = 'agy', tag: string | n
     // A run that was blocked (exit 2) never writes a header: don't leave the band "running". 60 s, not 15: in write
     // mode the header comes after the worktree and the snapshot, which can be slow on a big repo (review 2026-11-25).
     else if (!isNewRun && seconds > 60) await stop($, 'idle')
+  })
+  startSpin($)
+}
+
+// The one animation timer: moves the frame for whatever is on screen and stops itself once nothing is.
+function startSpin($: EngineInterface): void {
+  if (spin) return
+  spin = repeat($, TICK_MS, async self => {
+    if (!tick && !sidePoll) { self.cancel(); spin = undefined; return }
+    await update($, frame, n => (n + 1) % 100000)
+    if (tick) await animate($, tick)
+  })
+}
+
+// One frame of the main band: its mode, eased intensities and token counter.
+async function animate($: EngineInterface, follow: Timer): Promise<void> {
+  const now = await $.clock.now()
+  const run = thisRun(await read($, lines))
+  if (!follow.live) return
+  const was = mode
+  mode = currentMode(run)
+  // Claude's tool window (Ve): opens when a tool starts (reopens if the last one had closed), closes when none
+  // runs, and is cleared once thinking starts.
+  if (mode === 'tool') {
+    if (toolWindowStart === null || toolWindowEnd !== null) toolWindowStart = now
+    toolWindowEnd = null
+  } else if (toolWindowStart !== null && toolWindowEnd === null) toolWindowEnd = now
+  if (mode === 'thinking' && was !== 'thinking') { thinkingStart = now; toolWindowStart = null; toolWindowEnd = null }
+  // Claude's Xe: a burst shorter than 2 s still reads "thinking" for 2 s, then "thought for Ns" shows for 2 s.
+  if (mode !== 'thinking' && was === 'thinking' && thinkingStart !== null) {
+    thoughtMs = now - thinkingStart
+    thoughtAt = now + Math.max(0, THOUGHT_MS - thoughtMs)
+    thinkingStart = null
+  }
+  // Targets as in Claude's Ye/Fe: 0 → 1 between 10 s and 20 s, eased 10 % of the gap per 50 ms.
+  const stalledTarget = mode === 'responding' ? Math.min(1, Math.max(0, (now - lastChangeAt - 10_000) / 10_000)) : 0
+  const thinkingTarget = mode === 'thinking' && thinkingStart !== null ? Math.min(1, Math.max(0, (now - thinkingStart - 10_000) / 10_000)) : 0
+  stalledEased = ease(stalledEased, stalledTarget)
+  thinkingEased = ease(thinkingEased, thinkingTarget)
+  // Claude animates response characters (shown as chars / 4 tokens): every 50 ms +3 when the gap is < 70,
+  // max(8, 15 % of it) when < 200, else +50; a gap over 2000 jumps. The atom keeps characters despite its name.
+  const target = liveTokens(run) * 4
+  await update($, shownTokens, n => {
+    const gap = target - n
+    if (gap <= 0 || gap > SNAP_CHARS) return target
+    return Math.min(target, n + (gap < 70 ? 3 : gap < 200 ? Math.max(8, Math.ceil(gap * 0.15)) : 50))
   })
 }
 
@@ -344,14 +392,17 @@ export function candidateOf(name: string, sid: string, text: string, mtimeMs: nu
 }
 
 async function stop($: EngineInterface, to: Phase): Promise<void> {
+  if (!bandOn) return
+  bandOn = false
+  const mine = ++epoch
   tick?.cancel()
-  spin?.cancel()
-  rearm?.cancel()
-  await update($, phase, () => to)
+  tick = undefined
+  await update($, phase, old => (epoch === mine ? to : old))
   if (to !== 'done') return
   // The band's run ended: pass the band on to the next run still in progress (untagged first, then the oldest tagged)
   // instead of leaving only side lines. With none left, the "worked for" line below shows as always.
   const next = chooseBandRun(await scanRuns($))
+  if (epoch !== mine) return
   if (next !== undefined) {
     if (next.provider !== bandProvider || next.tag !== bandTag) await startSide($)   // the side poll may have stopped; the run that just ended may chain another
     return watch($, next.provider, next.tag, true)
@@ -360,10 +411,11 @@ async function stop($: EngineInterface, to: Phase): Promise<void> {
   // after a run ends look for a new header with no footer in the same log, and follow it.
   const finished = (await read($, lines))[0]
   const since = await $.clock.now()
-  rearm = $.clock.every(1000, async () => {
-    if ((await $.clock.now()) - since > REARM_MS || (await read($, phase)) === 'running') return rearm?.cancel()
+  if (epoch !== mine) return
+  rearm = repeat($, 1000, async self => {
+    if ((await $.clock.now()) - since > REARM_MS) return self.cancel()
     const text = await peek($)
-    if (text.startsWith('=====') && text.split(/\r?\n/)[0] !== finished && !/\n----- /.test(text)) await watch($, bandProvider, bandTag)
+    if (self.live && text.startsWith('=====') && text.split(/\r?\n/)[0] !== finished && !/\n----- /.test(text)) await watch($, bandProvider, bandTag)
   })
 }
 
@@ -380,7 +432,7 @@ async function peek($: EngineInterface): Promise<string> {
 // After a foreground run returns: no new log (blocked, crashed, or the command only mentioned
 // agy_run.py) -> idle; a finished log -> done.
 async function settle($: EngineInterface): Promise<void> {
-  if ((await read($, phase)) !== 'running') return
+  if (!bandOn) return
   const text = (await load($)).replace(/^﻿/, '')
   if (text.split(/\r?\n/)[0] === previousHeader) await stop($, 'idle')
   else if (/\n----- /.test(text)) await stop($, 'done')
@@ -411,14 +463,20 @@ export function providerOfCommand(cmd: unknown): Provider | null {
 // the band is not settled on return: the poll ends it on the log footer, or after 60 s with no header (a blocked run).
 // A call that was denied or refused (tool error) settles at once as before. Shell launches still work.
 async function onRun($: EngineInterface, prov: Provider, tag: string | null, e: unknown, next: (e: any) => Promise<any>, detached = false) {
-  const running = (await read($, phase)) === 'running'
-  if (running || (tag !== null && (await read($, side)).length > 0)) {
-    await startSide($)
-    return next(e)
+  let onBand = false
+  // The band is only a display: whatever fails in it, the delegation goes ahead.
+  try {
+    const besideOthers = tag !== null && (await read($, side)).length > 0
+    onBand = !bandOn && !besideOthers
+    await (onBand ? watch($, prov, tag) : startSide($))
+  } catch {
+    if (onBand && !bandOn) try { await startSide($) } catch {}   // no band for this run: at least its side row
   }
-  await watch($, prov, tag)
   const ran = await next(e)
-  if (!detached || ran?.deny !== undefined || ran?.isError === true) await settle($)
+  // Only the band of this very run: a command that returns late must not end the band of the next one.
+  if (onBand && bandProvider === prov && bandTag === tag && (!detached || ran?.deny !== undefined || ran?.isError === true)) {
+    try { await settle($) } catch {}
+  }
   return ran
 }
 
@@ -430,17 +488,15 @@ async function onDelegar($: EngineInterface, e: { command?: unknown }, next: (e:
 
 // Side lines: one per parallel run of this session still in progress (header, no footer), polled every second
 // from the first parallel call until none is left. Since 2026-11-07 (parallel runs from one chat).
-let sidePoll: { cancel: () => void } | undefined
-let sideSpin: { cancel: () => void } | undefined
+let sidePoll: Timer | undefined
 let sideSince = 0
 const sideVerbs = new Map<string, string>()   // one verb per side run, kept for its whole life like the main band's
 
-async function pollSide($: EngineInterface): Promise<void> {
+async function pollSide($: EngineInterface, self: Timer): Promise<void> {
   const home = (await $.env.get('USERPROFILE')) ?? ''
   const dir = `${home}\\.claude\\tools\\live`
   const sid = await $.session.id()
   const now = await $.clock.now()
-  const bandRunning = (await read($, phase)) === 'running'
   const rows: SideRun[] = []
   let entries: { name: string; kind: string; mtimeMs: number }[] = []
   try { entries = await $.fs.list(dir) } catch { entries = [] }
@@ -448,7 +504,7 @@ async function pollSide($: EngineInterface): Promise<void> {
     if (f.kind !== 'file' || now - f.mtimeMs > 2 * 3600_000) continue
     const parsed = parseLogName(f.name, sid)
     if (!parsed || parsed.tag === null) continue   // untagged runs never get side rows (as before DeepSeek support)
-    if (bandRunning && parsed.provider === bandProvider && parsed.tag === bandTag) continue   // the main band already shows this run
+    if (bandOn && parsed.provider === bandProvider && parsed.tag === bandTag) continue   // the main band already shows this run
     let text = ''
     try { text = String(await $.fs.read(`${dir}\\${f.name}`)).replace(/^﻿/, '') } catch { continue }
     if (!text.startsWith('=====') || /\n----- /.test(text)) continue
@@ -467,16 +523,16 @@ async function pollSide($: EngineInterface): Promise<void> {
       tokens: liveTokens(all),
     })
   }
-  await update($, side, () => rows)
+  if (!self.live) return
+  await update($, side, old => (self.live ? rows : old))   // a retry after /clear must not bring the old rows back
   // Stop once nothing is running, but give a just-launched run 20 s to write its header.
-  if (rows.length === 0 && now - sideSince > 20_000) { sidePoll?.cancel(); sidePoll = undefined; sideSpin?.cancel(); sideSpin = undefined; sideVerbs.clear() }
+  if (rows.length === 0 && now - sideSince > 20_000) { self.cancel(); if (sidePoll === self) sidePoll = undefined; sideVerbs.clear() }
 }
 
 async function startSide($: EngineInterface): Promise<void> {
   sideSince = await $.clock.now()
-  if (!sidePoll) sidePoll = $.clock.every(1000, () => pollSide($))
-  // Side rows animate like the main band (Lucas, 2026-12-06): their own 50 ms frame tick, also when no main band runs.
-  if (!sideSpin) sideSpin = $.clock.every(TICK_MS, () => update($, frame, n => (n + 1) % 100000))
+  if (!sidePoll) sidePoll = repeat($, 1000, self => pollSide($, self))
+  startSpin($)   // side rows animate like the main band (Lucas, 2026-12-06), also when no main band runs
 }
 
 // Linear blend of two #RRGGBB colours, t in [0, 1].
@@ -607,13 +663,10 @@ export const register: Register = on => {
   // /clear and resume go on under a new session id, whose log is another file: a band left running would read a
   // missing log as a new run and stay frozen until the 30-minute cap (independent review, 2026-11-12).
   on('session.end', async ($, e, next) => {
-    tick?.cancel()
-    spin?.cancel()
-    rearm?.cancel()
-    sidePoll?.cancel()
-    sidePoll = undefined
-    sideSpin?.cancel()
-    sideSpin = undefined
+    bandOn = false
+    epoch++
+    for (const t of [tick, spin, rearm, sidePoll]) t?.cancel()
+    tick = spin = rearm = sidePoll = undefined
     await update($, phase, () => 'idle' as Phase)
     await update($, side, () => [])
     return next(e)
@@ -623,9 +676,9 @@ export const register: Register = on => {
     await $.command.register({ name: 'agy', description: 'Show the full log of the last agy delegation' })
     await $.command.register({ name: 'deepseek', description: 'Show the full log of the last DeepSeek delegation' })
     // Timers don't survive a reload or restart; a run left "running" would count forever.
-    if ((await read($, phase)) === 'running') await update($, phase, () => 'idle' as Phase)
+    if (!bandOn && (await read($, phase)) === 'running') await update($, phase, old => (bandOn ? old : 'idle'))
     // Same for tagged side lines: $.state keeps them, but the poll that clears them died with the old module.
-    await update($, side, () => [])
+    if (!sidePoll) await update($, side, () => [])
     return next(e)
   })
 
@@ -642,7 +695,8 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if ((await read($, phase)) === 'done') await update($, phase, () => 'idle' as Phase)
+    // Clears the "worked for" line, and a band left on screen if ending it failed.
+    if (!bandOn && (await read($, phase)) !== 'idle') await update($, phase, old => (bandOn ? old : 'idle'))
     return next(e)
   })
 

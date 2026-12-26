@@ -6,6 +6,7 @@ import { ESTIMATE_CAP, KILLED, MAX_KEY, estimate, keyOf, labelOf, parse, redirec
 
 const PANE = 'task-logs'
 const LINGER_MS = 15_000 // a finished task stays in the band this long
+const NOTE_MIN = 24 // columns a long label leaves for the log line on its right
 const LOST_MS = 60_000 // a task whose output file never shows up leaves the band after this
 const tasks = atom({ plugin: 'task-progress', key: 'tasks' } as const, [])
 const viewing = atom({ plugin: 'task-progress', key: 'viewing' } as const, null)
@@ -222,7 +223,7 @@ export const register: Register = on => {
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const cols = e.props.bodyColumns ?? 80
-    const barWidth = Math.max(10, Math.min(32, cols - 66))
+    const barWidth = Math.max(10, Math.min(20, cols - 66))
     const rows = shown.map(t => {
       const estimated = estimate(t, now)
       const frac = t.endedAt === null ? smooth(t, now) ?? estimated : null
@@ -233,15 +234,18 @@ export const register: Register = on => {
       const count = t.total !== null ? `${t.cur}/${t.total}` : ''
       const suffix = `(${[clock((t.endedAt ?? now) - t.startedAt), cols < 90 ? '' : eta, cols < 100 ? '' : count].filter(Boolean).join(' · ')})`
       const pct = frac === null ? '' : `${estimated === null ? '' : '~'}${Math.floor(frac * 100)}%`.padStart(4)
-      // What the label can take: the row less the glyph, the bar with its percent, the suffix and the log button.
-      return { t, frac, pct, suffix, room: Math.max(12, cols - 2 - (frac === null ? 0 : barWidth + 7) - suffix.length - 12) }
+      // What the label can take: the row less the glyph, the bar with its percent, the suffix, the log button and the log line.
+      const free = cols - 2 - (frac === null ? 0 : barWidth + 7) - suffix.length - 12
+      const forNote = t.note === '' ? 0 : Math.min(t.note.length + 3, NOTE_MIN)
+      return { t, frac, pct, suffix, room: Math.max(12, Math.min(free, Math.max(24, free - forNote))) }
     })
     // Rows with a bar share one label width, so their bars line up.
     const barred = rows.filter(r => r.frac !== null)
     const labelWidth = Math.min(...barred.map(r => r.room), Math.max(0, ...barred.map(r => r.t.label.length)))
 
-    // Each task follows Claude's own spinner row: its glyph, the description, a dim "(time · ETA · n/m)" suffix and the log's
-    // last useful line under ⎿; once the task is done, one dim line. A bar only with a number behind it (Lucas, 2026-12-24).
+    // Each task follows Claude's own spinner row: its glyph, the description, a dim "(time · ETA · n/m)" suffix, and on
+    // the same line the log's last useful line after », as agy-live does (Lucas, 2026-12-27: one line per task, not two).
+    // Once the task is done, one dim line. A bar only with a number behind it (Lucas, 2026-12-24).
     return (
       <Box flexDirection="column" marginTop={1}>
         {rows.map(({ t, frac, pct, suffix, room }) => {
@@ -256,8 +260,8 @@ export const register: Register = on => {
             )
           }
           return (
-            <Box key={t.id} flexDirection="column">
-              <Box>
+            <Box key={t.id} width={cols}>
+              <Box flexShrink={0}>
                 <Text>{glyph(now - t.startedAt)} </Text>
                 <Text>{frac === null ? cut(t.label, room) : cut(t.label, labelWidth).padEnd(labelWidth)}</Text>
                 {frac !== null && <Text>  </Text>}
@@ -266,12 +270,17 @@ export const register: Register = on => {
                 ))}
                 {frac !== null && <Text> {pct}</Text>}
                 <Text dimColor> {suffix}  </Text>
+                {/* Before the log line, so it stays put while that line changes. */}
                 <Button key={`log-${t.id}`} label="log" onPress={async () => {
                   await update($, viewing, () => t.id)
                   await $.ui.open({ id: PANE, title: 'Task logs' })
                 }} />
               </Box>
-              {t.note !== '' && <Text dimColor wrap="truncate-end">  ⎿  {cut(t.note, cols - 6)}</Text>}
+              {t.note !== '' && (
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text dimColor wrap="truncate-end"> » {t.note}</Text>
+                </Box>
+              )}
             </Box>
           )
         })}

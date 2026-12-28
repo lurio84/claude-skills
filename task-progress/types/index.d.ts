@@ -27,6 +27,6 @@ export type Durations = Record<string, { ms: number; n: number; at: number }>
 
 declare module 'claude-code' {
   interface PluginState {
-    'task-progress': { tasks: Task[]; viewing: string | null }
+    'task-progress': { tasks: Task[]; viewing: string | null; visible: boolean }
   }
 }

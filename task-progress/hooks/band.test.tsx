@@ -49,6 +49,7 @@ const started = { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 
 test('no number in the log: whole description, time and the last useful line, and no bar', async ($: any, on: any) => {
   const w = world(on, started)
   await $.session.start({ cwd: 'C:\\repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'task-progress', args: '' })
   const ran = await $.tool.call({ tool: 'Bash', command: 'x | tail -3', description: LABEL, run_in_background: true })
   expect(ran.context).toBe(undefined) // the old "pipes through a filter" note is gone
   w.write(OWN, 'Reading 40 transcripts\n90-    if code:\n')
@@ -65,6 +66,7 @@ test('a command that writes to its own file: that file is followed, bar included
   const w = world(on, started)
   w.write('C:\\repo/old.log', 'PROGRESS 9/9 last week')
   await $.session.start({ cwd: 'C:\\repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'task-progress', args: '' })
   await w.clock.advance(5_000)
   await $.tool.call({ tool: 'Bash', command: 'a > old.log; b > new.log', description: 'Two steps', run_in_background: true })
   w.write(OWN, '')
@@ -85,6 +87,7 @@ test('a command that writes to its own file: that file is followed, bar included
 test('a log far over the read limit is followed by its end', async ($: any, on: any) => {
   const w = world(on, started)
   await $.session.start({ cwd: 'C:\\repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'task-progress', args: '' })
   await $.tool.call({ tool: 'Bash', command: 'x', description: 'Big', run_in_background: true })
   w.write(OWN, 'noise line\n'.repeat(500_000) + 'PROGRESS 1/2 halfway\n')
   await w.clock.advance(2_000)
@@ -94,6 +97,7 @@ test('a log far over the read limit is followed by its end', async ($: any, on: 
 test('a command moved to the background counts from its start, and a stopped one is not a failure', async ($: any, on: any) => {
   const w = world(on, { ...started, timedOutAfterMs: 120_000 })
   await $.session.start({ cwd: 'C:\\repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'task-progress', args: '' })
   w.clock.advance(120_000)
   await w.clock.settle()
   await $.tool.call({ tool: 'Bash', command: 'x', description: 'Slow tests' })
@@ -109,10 +113,28 @@ test('a command moved to the background counts from its start, and a stopped one
 test('a command seen before fills by time, marked as an estimate', async ($: any, on: any) => {
   const w = world(on, started, { 'durations-2': { 'npm run build': { ms: 40_000, n: 2, at: 1 } } })
   await $.session.start({ cwd: 'C:\\repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'task-progress', args: '' })
   await $.tool.call({ tool: 'Bash', command: 'npm run  build', description: 'Build', run_in_background: true })
   w.write(OWN, '')
   await w.clock.advance(10_000)
   const drawn = await band($)
   expect(drawn).toContain('~25%')
   expect(drawn).toContain('ETA ~0:30')
+})
+
+test('hidden until /task-progress, toast included; the command toggles it and shows what is already running', async ($: any, on: any) => {
+  const w = world(on, started)
+  await $.session.start({ cwd: 'C:\\repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'x', description: 'Quiet job', run_in_background: true })
+  w.write(OWN, 'Compiling\n')
+  await w.clock.advance(2_000)
+  expect(await band($)).not.toContain('Quiet job')
+  await $.command.run({ command: 'task-progress', args: '' })
+  expect(await band($)).toContain('Quiet job')
+  expect(await band($)).toContain('Compiling')
+  await $.command.run({ command: 'task-progress', args: '' })
+  expect(await band($)).not.toContain('Quiet job')
+  w.write(OWN, 'Compiling\n\n[exited with code 0]\n')
+  await w.clock.advance(1_000)
+  expect(w.toasts).toEqual([])
 })

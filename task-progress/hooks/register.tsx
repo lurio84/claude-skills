@@ -10,6 +10,8 @@ const NOTE_MIN = 24 // columns a long label leaves for the log line on its right
 const LOST_MS = 60_000 // a task whose output file never shows up leaves the band after this
 const tasks = atom({ plugin: 'task-progress', key: 'tasks' } as const, [])
 const viewing = atom({ plugin: 'task-progress', key: 'viewing' } as const, null)
+// The band and its toasts are off until /task-progress, in every session (Lucas, 2026-12-28: like /file-tree). Tracking goes on.
+const visible = atom({ plugin: 'task-progress', key: 'visible' } as const, false)
 
 const clock = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000))
@@ -130,7 +132,7 @@ async function poll($: EngineInterface) {
   const now = await $.clock.now()
   if (!list.some(t => t.endedAt === null)) {
     // Redraw while a finished row lingers, so it leaves the band on time.
-    if (list.some(t => now - t.endedAt! < LINGER_MS + 2000)) $.ui.invalidate('ui.render')
+    if ((await read($, visible)) && list.some(t => now - t.endedAt! < LINGER_MS + 2000)) $.ui.invalidate('ui.render')
     return
   }
   const fresh: Record<string, Partial<Task>> = {}
@@ -140,11 +142,12 @@ async function poll($: EngineInterface) {
   }))
   if (Object.keys(fresh).length === 0) return
   await update($, tasks, all => all.map(t => (fresh[t.id] ? { ...t, ...fresh[t.id] } : t)))
+  const shown = await read($, visible)
   for (const t of list) {
     const code = fresh[t.id]?.exitCode
     if (code === undefined || code === null) continue // still running, or lost (no toast for those)
     sizes.delete(t.id)
-    $.ui.toast(`${code === 0 ? '✓' : code === KILLED ? '■ stopped' : `✗ exit ${code}`}  ${t.label} · ${clock(now - t.startedAt)}`)
+    if (shown) $.ui.toast(`${code === 0 ? '✓' : code === KILLED ? '■ stopped' : `✗ exit ${code}`}  ${t.label} · ${clock(now - t.startedAt)}`)
   }
   // After the toasts: a store write can reject (4 MiB cap, another session holding its lock), and the history is a nicety.
   const done = list.filter(t => t.key && t.key.length <= MAX_KEY && fresh[t.id]?.exitCode === 0)
@@ -160,10 +163,11 @@ async function poll($: EngineInterface) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'logs', description: 'Show the live log of the latest background task' })
+    await $.command.register({ name: 'task-progress', description: 'Show or hide the background task rows above the prompt' })
 
     // Animation frames (spinner, extrapolated fill) while something runs.
     $.clock.every(100, async () => {
-      if ((await read($, tasks)).some(t => t.endedAt === null)) $.ui.invalidate('ui.render')
+      if ((await read($, visible)) && (await read($, tasks)).some(t => t.endedAt === null)) $.ui.invalidate('ui.render')
     })
 
     await $.store.delete('durations').catch(() => {})
@@ -206,6 +210,12 @@ export const register: Register = on => {
     return ran
   }).catch(($, e, next) => next(e)) // tracking must never block a Bash call
 
+  on('command.run', { command: 'task-progress' }, async $ => {
+    const show = !(await read($, visible))
+    await update($, visible, () => show)
+    return { text: show ? 'Background task rows shown.' : 'Background task rows hidden.' }
+  })
+
   on('command.run', { command: 'logs' }, async $ => {
     const list = await read($, tasks)
     if (list.length === 0) return { text: 'No background tasks yet in this session.' }
@@ -217,6 +227,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.surface !== 'terminal') return next(e) // band only in the terminal (Lucas 2026-12-10: noisy in Desktop)
+    if (!(await read($, visible))) return next(e)
     const now = await $.clock.now()
     const shown = (await read($, tasks)).filter(t => t.endedAt === null || now - t.endedAt < LINGER_MS)
     if (shown.length === 0) return next(e)

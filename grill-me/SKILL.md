@@ -5,12 +5,7 @@ description: Interview the user relentlessly about a plan or design until reachi
 
 Interview Lucas relentlessly about every aspect of this plan until you reach a shared understanding. Ask in Spanish.
 
-Treat the plan as a decision tree and work it in rounds. The frontier is the set of decisions whose prerequisites are already settled. Each round, ask up to 3 frontier questions, numbered, each with your recommendation:
-
-**P1 — título**: question, with options if any.
-→ Recomiendo: X.
-
-Word each question so "sí" accepts the recommendation; say once that "sí" accepts all of them and "2: no, …" changes one. After each answer, recompute the frontier.
+Treat the plan as a decision tree and work it in rounds. The frontier is the set of decisions whose prerequisites are already settled. Each round, ask up to 3 frontier questions in one call of your multiple-choice question tool, each self-contained, with the recommended option first. After each round, recompute the frontier.
 
 **Rules:**
 - Independence: if a different answer to A would change B's wording or recommendation, B goes in a later round.

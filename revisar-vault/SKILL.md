@@ -127,7 +127,7 @@ Update the frontmatter `ultima-revision:` date.
 
 ## How to ask Lucas
 
-Every decision in this review (Phase 0b errors, Phase 1 threads, Phase 3 approvals) goes through `AskUserQuestion`, one decision at a time, each stating what would change and why. Don't end with a block of prose questions (Lucas, 2026-11-11: "ve preguntándome interactivamente diciéndome el qué y por qué").
+Every decision in this review (Phase 0b errors, Phase 1 threads, Phase 3 approvals) goes through `AskUserQuestion`, each question self-contained and stating what would change and why. Put up to 4 in one call when none depends on another's answer. Don't end with a block of prose questions (Lucas, 2026-11-11: "ve preguntándome interactivamente diciéndome el qué y por qué").
 
 ## Honest cancellation criterion
 

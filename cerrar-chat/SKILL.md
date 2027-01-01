@@ -66,4 +66,4 @@ Show the result per repo. `LEFT UNCOMMITTED` lists files of the public repo that
 ## Limits (what this skill doesn't do)
 - Don't chain `/revisar-vault`: it's the heavy whole-vault review, costs far more than a close, and Lucas runs it on his own schedule.
 - Don't move, rename, archive or merge notes: that breaks wikilinks across the vault and is a structural call Lucas makes. Don't create wikilinks to notes that don't exist: they read as real links and rot into broken ones.
-- The step-6 sync is the only commit this skill makes. Code repos are committed from their own cwd, on Lucas's request (`feedback_workflow_secondbrain`); a close that commits them would push work he hasn't reviewed.
+- The step-6 sync is the only commit this skill makes. Code repos are committed and pushed when their work ends, with tests passed and a clean tree, never forced (`feedback_workflow_secondbrain`; a repo's own rule wins), not as part of the close. If this chat left finished code unpushed, tell Lucas.
